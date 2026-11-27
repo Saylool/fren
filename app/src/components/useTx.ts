@@ -19,7 +19,11 @@ export function useTx() {
       key: string,
       label: string,
       build: () => Promise<TransactionInstruction[]>,
-      opts: { onError?: (e: FrenErrorInfo) => boolean | void } = {},
+      opts: {
+        onError?: (e: FrenErrorInfo) => boolean | void;
+        /** Signature known (sign-only path: before broadcast). Persist it to guard against resubmits. */
+        onSigned?: (p: { signature: string; lastValidBlockHeight: number }) => void;
+      } = {},
     ): Promise<string | null> => {
       if (!publicKey) {
         push({ kind: "err", title: "Connect a wallet first" });
@@ -39,7 +43,14 @@ export function useTx() {
         // (e.g. Phantom left on mainnet) cannot redirect the transaction. MWA keeps signAndSend on solana:devnet.
         const isMwa = wallet?.adapter.name === SolanaMobileWalletAdapterWalletName;
         const signTx = !isMwa && signTransaction ? signTransaction : undefined;
-        const sig = await sendIxs(connection, publicKey, sendTransaction, ixs, { onSent: (s) => (sent = s), signTx });
+        const sig = await sendIxs(connection, publicKey, sendTransaction, ixs, {
+          onSent: (s) => (sent = s),
+          onSigned: (p) => {
+            sent = p.signature;
+            opts.onSigned?.(p);
+          },
+          signTx,
+        });
         push({ kind: "ok", title: `${label} confirmed`, sig });
         return sig;
       } catch (err) {
@@ -51,6 +62,8 @@ export function useTx() {
         if (info.name === "Unconfirmed") {
           // Not a failure: it may well land. Keep the Explorer link visible and say so.
           push({ kind: "info", title: `${label}: sent, awaiting confirmation`, body: info.message, sig: info.signature, sticky: true });
+        } else if (info.name === "Expired") {
+          push({ kind: "info", title: `${label}: expired, nothing happened`, body: info.message, sig: info.signature });
         } else {
           push({ kind: "err", title: `${label} failed: ${info.name}`, body: info.message, sig: info.signature });
         }

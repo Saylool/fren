@@ -8,6 +8,7 @@ import { WalletButton } from "@/components/WalletButton";
 import { useTx } from "@/components/useTx";
 import { explorerTx } from "@/lib/config";
 import { checkSentTx, initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports } from "@/lib/fren";
+import { clearPendingCreate, loadPendingCreate, savePendingCreate, type PendingCreate } from "@/lib/pendingCreate";
 
 const PRESETS = [
   { label: "30 s (demo)", secs: 30 },
@@ -85,27 +86,45 @@ export default function CreatePage() {
 
   const ready = publicKey && g && r && Object.keys(errors).length === 0 && confirmed;
 
-  /** A create that was sent but not confirmed. Re-submitting blindly could make a second vault + deposit. */
-  const [pendingCreate, setPendingCreate] = useState<{ sig: string; vault: string } | null>(null);
+  /**
+   * A create that was signed/sent but not confirmed. Re-submitting blindly could make a second vault + deposit.
+   * Persisted per owner (localStorage) BEFORE broadcast, so neither a lost send reply nor a reload drops it.
+   */
+  const [pendingCreate, setPendingCreateState] = useState<PendingCreate | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkMsg, setCheckMsg] = useState("");
+  const setPending = (p: PendingCreate | null, owner: string) => {
+    setPendingCreateState(p);
+    if (p) savePendingCreate(p);
+    else clearPendingCreate(owner);
+  };
 
-  /** true = safe to submit a new create; false = do not (landed → navigated, or still unknown). */
-  async function resolvePending(): Promise<boolean> {
-    if (!pendingCreate) return true;
+  /** true = safe to submit a new create; false = do not (landed → navigated, expired/failed → cleared, or still pending). */
+  async function resolvePending(p: PendingCreate | null = pendingCreate): Promise<boolean> {
+    if (!p) return true;
     setChecking(true);
     try {
-      const res = await checkSentTx(connection, pendingCreate.sig, new PublicKey(pendingCreate.vault));
+      const res = await checkSentTx(connection, p.sig, new PublicKey(p.vault), p.lastValidBlockHeight);
       if (res.state === "landed") {
-        router.push(`/vault/${pendingCreate.vault}`);
+        setPending(null, p.owner);
+        router.push(`/vault/${p.vault}`);
         return false;
       }
       if (res.state === "failed") {
-        setPendingCreate(null);
+        setPending(null, p.owner);
         setCheckMsg(`The first attempt failed on-chain (${res.err?.name}). Nothing was created; you can submit again.`);
         return false;
       }
-      setCheckMsg("Devnet does not know the first transaction yet. Wait ~1 minute and check again.");
+      if (res.state === "expired") {
+        setPending(null, p.owner);
+        setCheckMsg("The first attempt expired without landing (its blockhash is past its last valid block). Nothing was created; you can submit again.");
+        return false;
+      }
+      setCheckMsg(
+        p.lastValidBlockHeight
+          ? `Still pending: it can land until block height ${p.lastValidBlockHeight} (about a minute after sending). Check again shortly.`
+          : "Devnet does not know the first transaction yet. Wait ~1 minute and check again.",
+      );
       return false;
     } catch (e) {
       setCheckMsg(`Could not check right now (${String((e as Error).message ?? e).slice(0, 80)}).`);
@@ -115,12 +134,22 @@ export default function CreatePage() {
     }
   }
 
+  // Restore a pending create after a reload / wallet reconnect and check it once.
+  useEffect(() => {
+    if (!pkStr) return setPendingCreateState(null);
+    const p = loadPendingCreate(pkStr);
+    setPendingCreateState(p);
+    if (p) void resolvePending(p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pkStr]);
+
   async function submit() {
     if (!publicKey || !g || !r) return;
     if (pendingCreate) {
       if (!(await resolvePending())) return;
     }
     setCheckMsg("");
+    const owner = publicKey.toBase58();
     let vaultAddr: PublicKey | null = null;
     const sig = await run(
       "create",
@@ -131,15 +160,27 @@ export default function CreatePage() {
         return ixs;
       },
       {
+        onSigned: ({ signature, lastValidBlockHeight }) => {
+          if (vaultAddr) setPending({ owner, vault: (vaultAddr as PublicKey).toBase58(), sig: signature, lastValidBlockHeight, at: Date.now() }, owner);
+        },
         onError: (e) => {
-          if (e.name === "Unconfirmed" && e.signature && vaultAddr) {
-            setPendingCreate({ sig: e.signature, vault: (vaultAddr as PublicKey).toBase58() });
+          // Only "Unconfirmed" keeps the guard; any definite outcome (rejected, failed, expired) clears it.
+          if (e.name !== "Unconfirmed") setPending(null, owner);
+          else if (e.signature && vaultAddr) {
+            setPending(
+              { owner, vault: (vaultAddr as PublicKey).toBase58(), sig: e.signature, lastValidBlockHeight: e.lastValidBlockHeight, at: Date.now() },
+              owner,
+            );
           }
+          if (e.name === "Expired") setCheckMsg("The transaction expired without landing. Nothing was created; you can submit again.");
           return false;
         },
       },
     );
-    if (sig && vaultAddr) router.push(`/vault/${(vaultAddr as PublicKey).toBase58()}`);
+    if (sig && vaultAddr) {
+      setPending(null, owner);
+      router.push(`/vault/${(vaultAddr as PublicKey).toBase58()}`);
+    }
   }
 
   if (!publicKey) {
@@ -238,13 +279,16 @@ export default function CreatePage() {
       {pendingCreate && (
         <Card className="space-y-2 border-accent/60">
           <p className="font-bold text-accent">Sent, awaiting confirmation</p>
+          <p className="break-all font-mono text-xs text-muted">Vault {pendingCreate.vault}</p>
           <p className="text-sm text-muted">
             Your vault transaction was sent but devnet has not confirmed it yet. It may still land. Do not create again until it is checked.
           </p>
           <div className="flex flex-wrap gap-3 text-sm">
-            <a className="text-accent underline" href={explorerTx(pendingCreate.sig)} target="_blank" rel="noreferrer">
-              View on Solana Explorer ↗
-            </a>
+            {pendingCreate.sig && (
+              <a className="text-accent underline" href={explorerTx(pendingCreate.sig)} target="_blank" rel="noreferrer">
+                View on Solana Explorer ↗
+              </a>
+            )}
           </div>
           <Button variant="secondary" busy={checking} onClick={() => resolvePending()}>
             Check status

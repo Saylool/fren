@@ -18,11 +18,13 @@ import {
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SendTransactionError,
   SystemProgram,
   SYSVAR_CLOCK_PUBKEY,
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
+  type TransactionError,
   type GetProgramAccountsFilter,
 } from "@solana/web3.js";
 import idlJson from "@/idl/fren.json";
@@ -411,7 +413,7 @@ export const approveIx = (c: Connection, guardian: PublicKey, v: VaultView) => {
 // Sending + errors
 // ---------------------------------------------------------------------------
 
-export type FrenErrorInfo = { name: string; message: string; logs?: string[]; signature?: string };
+export type FrenErrorInfo = { name: string; message: string; logs?: string[]; signature?: string; lastValidBlockHeight?: number };
 
 export class FrenTxError extends Error {
   constructor(public info: FrenErrorInfo) {
@@ -496,10 +498,30 @@ export async function simulateIxs(connection: Connection, payer: PublicKey, ixs:
   return sim.value.err ? decodeError(JSON.stringify(sim.value.err), sim.value.logs ?? []) : null;
 }
 
+/** How long the app waits for a confirmation before asking the cluster itself (confirmTransaction can hang). */
+export const CONFIRM_TIMEOUT_MS = 45_000;
+
+/** A JSON-RPC error reply means the node refused the tx and did not forward it, except "already processed". */
+function isDefiniteSendRejection(err: unknown): boolean {
+  if (!(err instanceof SendTransactionError)) return false; // fetch failure / 5xx / timeout: it may have gone out
+  return !/already been processed|AlreadyProcessed/i.test(String(err.message));
+}
+
+function unconfirmedError(signature: string, lastValidBlockHeight: number, why: string): FrenTxError {
+  return new FrenTxError({
+    name: "Unconfirmed",
+    message: `Sent, awaiting confirmation (${why.slice(0, 100)}). It may still land until block height ${lastValidBlockHeight}: check Explorer before retrying.`,
+    signature,
+    lastValidBlockHeight,
+  });
+}
+
 /**
  * Simulate first (so program errors like NotYetUnlocked show up before the wallet popup),
- * then ask the wallet to sign + send, then confirm. `onSent` fires as soon as the wallet hands back
- * a signature, so the UI keeps the Explorer link even if confirmation later times out.
+ * then ask the wallet to sign + send, then confirm (capped at CONFIRM_TIMEOUT_MS).
+ * Sign-only path: the signature is read from the signed tx and reported via `onSigned` BEFORE it is
+ * broadcast, so a lost send response can never lose it. A non-definite send error is resolved by asking
+ * the cluster about that signature, never by allowing a resubmit.
  */
 export async function sendIxs(
   connection: Connection,
@@ -508,11 +530,14 @@ export async function sendIxs(
   ixs: TransactionInstruction[],
   opts: {
     onSent?: (signature: string) => void;
+    /** Fires as soon as the signature is known (sign-only path: before broadcasting). */
+    onSigned?: (p: { signature: string; lastValidBlockHeight: number }) => void;
     /**
      * Sign-only path. When given, the wallet only signs and the app submits through ITS devnet
      * connection, so a wallet left on mainnet can never broadcast the transaction elsewhere.
      */
     signTx?: (tx: VersionedTransaction) => Promise<VersionedTransaction>;
+    confirmTimeoutMs?: number;
   } = {},
 ): Promise<string> {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
@@ -522,35 +547,59 @@ export async function sendIxs(
     throw new FrenTxError(decodeError(JSON.stringify(sim.value.err), sim.value.logs ?? []));
   }
   let signature: string;
-  try {
-    if (opts.signTx) {
-      const signed = await opts.signTx(tx);
-      signature = normalizeSignature(
-        await connection.sendRawTransaction(signed.serialize(), { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 }),
-      );
-    } else {
-      signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
+  if (opts.signTx) {
+    let signed: VersionedTransaction;
+    try {
+      signed = await opts.signTx(tx);
+    } catch (err) {
+      throw new FrenTxError(decodeError(err)); // wallet refused / failed: nothing was broadcast
     }
-  } catch (err) {
-    throw new FrenTxError(decodeError(err));
+    const raw = signed.signatures[0];
+    if (!raw || raw.every((b) => b === 0)) throw new FrenTxError({ name: "NotSigned", message: "The wallet returned an unsigned transaction. Nothing was sent." });
+    signature = normalizeSignature(raw);
+    opts.onSigned?.({ signature, lastValidBlockHeight });
+    const bytes = signed.serialize();
+    try {
+      await connection.sendRawTransaction(bytes, { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 });
+    } catch (err) {
+      if (isDefiniteSendRejection(err)) throw new FrenTxError(decodeError(err));
+      // Ambiguous: it may be on its way. Re-broadcasting the SAME bytes is idempotent (same signature).
+      await connection.sendRawTransaction(bytes, { skipPreflight: true, maxRetries: 5 }).catch(() => {});
+    }
+  } else {
+    try {
+      signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
+    } catch (err) {
+      throw new FrenTxError(decodeError(err));
+    }
+    opts.onSigned?.({ signature, lastValidBlockHeight });
   }
   opts.onSent?.(signature);
   let res: Awaited<ReturnType<Connection["confirmTransaction"]>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    res = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+    res = await Promise.race([
+      connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed"),
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error("no confirmation after 45 s")), opts.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS);
+      }),
+    ]);
   } catch (err) {
-    // The websocket / poll may just have missed it: ask the cluster directly before giving up.
-    const st = await connection.getSignatureStatus(signature, { searchTransactionHistory: true }).catch(() => null);
-    const v = st?.value;
-    if (v && !v.err && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) return signature;
-    if (!v?.err) {
+    // Websocket / poll may have missed it or hung: ask the cluster directly before giving up.
+    const why = String((err as Error)?.message ?? err);
+    const st = await checkSentTx(connection, signature, undefined, lastValidBlockHeight).catch(() => ({ state: "pending" as const, err: undefined }));
+    if (st.state === "landed") return signature;
+    if (st.state === "expired") {
       throw new FrenTxError({
-        name: "Unconfirmed",
-        message: `Sent, awaiting confirmation (${String((err as Error)?.message ?? err).slice(0, 100)}). It may still land: check Explorer before retrying.`,
+        name: "Expired",
+        message: "Not confirmed and its blockhash has expired, so it can no longer land. Nothing happened; it is safe to try again.",
         signature,
       });
     }
-    res = { context: { slot: st!.context.slot }, value: { err: v.err } };
+    if (st.state !== "failed") throw unconfirmedError(signature, lastValidBlockHeight, why);
+    res = { context: { slot: 0 }, value: { err: (st.rawErr ?? "failed") as TransactionError } };
+  } finally {
+    clearTimeout(timer);
   }
   if (res.value.err) {
     const confirmErr = JSON.stringify(res.value.err);
@@ -668,20 +717,26 @@ export async function fetchActivity(connection: Connection, vault: PublicKey, li
 }
 
 /**
- * Where did an "awaiting confirmation" transaction end up? Checks the signature and, when given,
- * whether the account it creates already exists (so the create flow never submits a second vault).
+ * Where did a sent-but-unconfirmed transaction end up? Checks whether the account it creates already exists
+ * (so the create flow never submits a second vault) and the signature status. With `lastValidBlockHeight`:
+ * not found + finalized block height already past it = "expired" (can never land, safe to resubmit);
+ * otherwise "pending" (may still land, do NOT resubmit).
  */
 export async function checkSentTx(
   connection: Connection,
-  signature: string,
+  signature: string | undefined,
   createdAccount?: PublicKey,
-): Promise<{ state: "landed" | "failed" | "unknown"; err?: FrenErrorInfo }> {
+  lastValidBlockHeight?: number,
+): Promise<{ state: "landed" | "failed" | "pending" | "expired"; err?: FrenErrorInfo; rawErr?: unknown }> {
+  // Height is read FIRST: if it is already past the limit, anything not found below can never appear later.
+  const height = lastValidBlockHeight != null ? await connection.getBlockHeight("finalized").catch(() => null) : null;
   if (createdAccount) {
     const info = await connection.getAccountInfo(createdAccount, "confirmed");
     if (info && info.owner.equals(PROGRAM_ID)) return { state: "landed" };
   }
-  const st = (await connection.getSignatureStatus(signature, { searchTransactionHistory: true })).value;
-  if (!st) return { state: "unknown" };
-  if (st.err) return { state: "failed", err: { ...decodeError(JSON.stringify(st.err)), signature } };
-  return st.confirmationStatus === "processed" ? { state: "unknown" } : { state: "landed" };
+  const st = signature ? (await connection.getSignatureStatus(signature, { searchTransactionHistory: true })).value : null;
+  if (st?.err) return { state: "failed", err: { ...decodeError(JSON.stringify(st.err)), signature }, rawErr: st.err };
+  if (st && st.confirmationStatus !== "processed") return { state: "landed" };
+  if (!st && height != null && lastValidBlockHeight != null && height > lastValidBlockHeight) return { state: "expired" };
+  return { state: "pending" };
 }

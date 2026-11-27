@@ -3,13 +3,14 @@
 // Run: npx tsx scripts/smoke-ixs.ts
 import assert from "node:assert/strict";
 import { BN, BorshEventCoder, utils } from "@anchor-lang/core";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SendTransactionError } from "@solana/web3.js";
 import {
-  rentFor, sendIxs, FrenTxError,
+  rentFor, sendIxs, FrenTxError, checkSentTx,
   approveIx, cancelIx, executeIx, getProgram, initVaultIxs, normalizeSignature, requestWithdrawIx, rescueIx, decodeError,
   vaultFromAccountInfo, type VaultView,
 } from "../src/lib/fren";
 import { PROGRAM_ID } from "../src/lib/config";
+import { clearPendingCreate, loadPendingCreate, savePendingCreate } from "../src/lib/pendingCreate";
 
 const c = new Connection("http://127.0.0.1:1"); // never contacted (rent is stubbed below)
 (c as unknown as { getMinimumBalanceForRentExemption: (n: number) => Promise<number> }).getMinimumBalanceForRentExemption = async (n) =>
@@ -104,14 +105,82 @@ const keyStr = (ks: { pubkey: PublicKey; isSigner: boolean }[]) => ks.map((k) =>
       sendRawTransaction: async () => fakeSig,
       confirmTransaction: async () => { throw new Error("block height exceeded"); },
       getSignatureStatus: async () => ({ context: { slot: 1 }, value: status }),
+      getBlockHeight: async () => 0,
     }) as unknown as Connection;
   const ix = (await initVaultIxs(c, owner, { guardian, recovery, delaySecs: 30, depositSol: 0 })).ixs;
   const neverSend = async () => { throw new Error("wallet send must not be used on the sign-only path"); };
-  const signTx = async (t: import("@solana/web3.js").VersionedTransaction) => t;
+  // A "wallet" that signs: puts 64 bytes of 7s in the fee-payer slot, so the signature is fakeSig.
+  const signTx = async (t: import("@solana/web3.js").VersionedTransaction) => {
+    t.signatures[0] = new Uint8Array(64).fill(7);
+    return t;
+  };
   assert.equal(await sendIxs(mk({ err: null, confirmationStatus: "confirmed" }), owner, neverSend, ix, { signTx }), fakeSig);
   await assert.rejects(sendIxs(mk(null), owner, neverSend, ix, { signTx }), (e: unknown) =>
     e instanceof FrenTxError && e.info.name === "Unconfirmed" && e.info.signature === fakeSig && /awaiting confirmation/.test(e.info.message));
   console.log("rent guard, sign-only send, confirm fallback ok");
+
+  // Round 3 / finding 1: send reply lost. The signature comes from the signed tx and is reported BEFORE
+  // broadcast; an ambiguous send error is resolved by querying that signature, never by a fresh submit.
+  const lost = (status: unknown, height = 0, sendErr: Error = new Error("fetch failed")) => {
+    let sends = 0;
+    const conn = Object.assign(mk(status), {
+      sendRawTransaction: async () => { sends++; throw sendErr; },
+      getBlockHeight: async () => height,
+    }) as unknown as Connection;
+    return { conn, sends: () => sends };
+  };
+  const signedBefore: string[] = [];
+  const onSigned = (p: { signature: string; lastValidBlockHeight: number }) => signedBefore.push(`${p.signature}@${p.lastValidBlockHeight}`);
+  let L = lost(null);
+  await assert.rejects(sendIxs(L.conn, owner, neverSend, ix, { signTx, onSigned }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Unconfirmed" && e.info.signature === fakeSig && e.info.lastValidBlockHeight === 1);
+  assert.deepEqual(signedBefore, [`${fakeSig}@1`], "signature + lastValidBlockHeight persisted before send");
+  assert.equal(L.sends(), 2, "ambiguous send: only the SAME signed bytes are re-broadcast");
+  L = lost({ err: null, confirmationStatus: "confirmed" });
+  assert.equal(await sendIxs(L.conn, owner, neverSend, ix, { signTx }), fakeSig, "lost reply but landed → success");
+  const rejected = new SendTransactionError({ action: "simulate", signature: "", transactionMessage: "Transaction simulation failed: Blockhash not found", logs: [] });
+  L = lost(null, 0, rejected);
+  await assert.rejects(sendIxs(L.conn, owner, neverSend, ix, { signTx }), (e: unknown) => e instanceof FrenTxError && e.info.name !== "Unconfirmed");
+  assert.equal(L.sends(), 1, "a definite RPC rejection is not re-broadcast");
+  await assert.rejects(sendIxs(mk(null), owner, neverSend, ix, { signTx: async (t) => t }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "NotSigned");
+  console.log("lost send reply → signature kept, resolved by status ok");
+
+  // Round 3 / finding 2: confirmation that never returns is capped; pending vs expired by block height.
+  const hang = (height: number) =>
+    Object.assign(mk(null), { confirmTransaction: () => new Promise(() => {}), getBlockHeight: async () => height }) as unknown as Connection;
+  const t0 = Date.now();
+  await assert.rejects(sendIxs(hang(1), owner, neverSend, ix, { signTx, confirmTimeoutMs: 50 }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Unconfirmed"); // height 1 <= lastValidBlockHeight 1: may still land
+  await assert.rejects(sendIxs(hang(2), owner, neverSend, ix, { signTx, confirmTimeoutMs: 50 }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Expired" && e.info.signature === fakeSig);
+  assert.ok(Date.now() - t0 < 5000, "hanging confirm returns on the app timeout");
+  const acct = (exists: boolean, status: unknown, height: number) =>
+    Object.assign(mk(status), {
+      getAccountInfo: async () => (exists ? { owner: PROGRAM_ID, lamports: 1, data: Buffer.alloc(0) } : null),
+      getBlockHeight: async () => height,
+    }) as unknown as Connection;
+  assert.equal((await checkSentTx(acct(true, null, 99), fakeSig, vault, 10)).state, "landed", "vault exists → landed");
+  assert.equal((await checkSentTx(acct(false, null, 10), fakeSig, vault, 10)).state, "pending", "height <= lvbh → pending");
+  assert.equal((await checkSentTx(acct(false, null, 11), fakeSig, vault, 10)).state, "expired", "height > lvbh → expired");
+  assert.equal((await checkSentTx(acct(false, { err: null, confirmationStatus: "processed" }, 11), fakeSig, vault, 10)).state, "pending");
+  assert.equal((await checkSentTx(acct(false, { err: { InstructionError: [0, { Custom: 1 }] } }, 0), fakeSig, vault, 10)).state, "failed");
+  assert.equal((await checkSentTx(acct(false, null, 11), undefined, vault)).state, "pending", "no lvbh → never claims expired");
+
+  // Pending create survives a reload (persisted per owner), and a throwing storage is never fatal.
+  const mem = new Map<string, string>();
+  const ls = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) };
+  const pend = { owner: owner.toBase58(), vault: vault.toBase58(), sig: fakeSig, lastValidBlockHeight: 10, at: 1 };
+  savePendingCreate(pend, ls);
+  assert.deepEqual(loadPendingCreate(owner.toBase58(), ls), pend, "restored after reload");
+  assert.equal(loadPendingCreate(guardian.toBase58(), ls), null, "other wallet sees nothing");
+  clearPendingCreate(owner.toBase58(), ls);
+  assert.equal(loadPendingCreate(owner.toBase58(), ls), null);
+  const bad = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
+  savePendingCreate(pend, bad);
+  assert.equal(loadPendingCreate(owner.toBase58(), bad), null);
+  clearPendingCreate(owner.toBase58(), bad);
+  console.log("confirm timeout, pending/expired, pending-create persistence ok");
   console.log("SMOKE OK");
 })().catch((e) => {
   console.error("SMOKE FAILED", e);
