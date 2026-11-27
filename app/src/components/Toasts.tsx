@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { explorerTx } from "@/lib/config";
 
-type Toast = { id: number; kind: "ok" | "err" | "info"; title: string; body?: string; sig?: string };
+type Toast = { id: number; kind: "ok" | "err" | "info"; title: string; body?: string; sig?: string; sticky?: boolean };
 type Ctx = { push: (t: Omit<Toast, "id">) => void };
 
 const ToastCtx = createContext<Ctx>({ push: () => {} });
@@ -14,7 +14,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((t: Omit<Toast, "id">) => {
     const id = Date.now() + Math.random();
     setToasts((xs) => [...xs.slice(-3), { ...t, id }]);
-    setTimeout(() => setToasts((xs) => xs.filter((x) => x.id !== id)), t.kind === "err" ? 12000 : 8000);
+    if (!t.sticky) setTimeout(() => setToasts((xs) => xs.filter((x) => x.id !== id)), t.kind === "err" ? 12000 : 8000);
   }, []);
 
   return (

@@ -6,7 +6,8 @@ import { PublicKey } from "@solana/web3.js";
 import { Button, Card, describeDelay } from "@/components/ui";
 import { WalletButton } from "@/components/WalletButton";
 import { useTx } from "@/components/useTx";
-import { initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports } from "@/lib/fren";
+import { explorerTx } from "@/lib/config";
+import { checkSentTx, initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports } from "@/lib/fren";
 
 const PRESETS = [
   { label: "30 s (demo)", secs: 30 },
@@ -48,8 +49,12 @@ export default function CreatePage() {
   const errors = useMemo(() => {
     const e: Record<string, string> = {};
     if (guardian && !g) e.guardian = "Not a valid Solana address.";
+    else if (g && g.equals(PublicKey.default)) e.guardian = "That is the empty default address; the program rejects it.";
+    else if (g && !PublicKey.isOnCurve(g.toBytes()))
+      e.guardian = "This is a program address (PDA), not a wallet: no wallet can sign as it, so the guardian buttons would never work.";
     else if (g && publicKey && g.equals(publicKey)) e.guardian = "The guardian must be a different key from the wallet you are using now.";
     if (recovery && !r) e.recovery = "Not a valid Solana address.";
+    else if (r && r.equals(PublicKey.default)) e.recovery = "That is the empty default address; the program rejects it.";
     else if (r && publicKey && r.equals(publicKey)) e.recovery = "Use a separate, safe address — not the wallet that could be stolen.";
     if (!Number.isFinite(delaySecs) || delaySecs < MIN_DELAY || delaySecs > MAX_DELAY) e.delay = "Delay must be between 10 seconds and 30 days.";
     if (!Number.isFinite(dep) || dep < 0) e.deposit = "Enter an amount in SOL (0 or more).";
@@ -80,14 +85,60 @@ export default function CreatePage() {
 
   const ready = publicKey && g && r && Object.keys(errors).length === 0 && confirmed;
 
+  /** A create that was sent but not confirmed. Re-submitting blindly could make a second vault + deposit. */
+  const [pendingCreate, setPendingCreate] = useState<{ sig: string; vault: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState("");
+
+  /** true = safe to submit a new create; false = do not (landed → navigated, or still unknown). */
+  async function resolvePending(): Promise<boolean> {
+    if (!pendingCreate) return true;
+    setChecking(true);
+    try {
+      const res = await checkSentTx(connection, pendingCreate.sig, new PublicKey(pendingCreate.vault));
+      if (res.state === "landed") {
+        router.push(`/vault/${pendingCreate.vault}`);
+        return false;
+      }
+      if (res.state === "failed") {
+        setPendingCreate(null);
+        setCheckMsg(`The first attempt failed on-chain (${res.err?.name}). Nothing was created; you can submit again.`);
+        return false;
+      }
+      setCheckMsg("Devnet does not know the first transaction yet. Wait ~1 minute and check again.");
+      return false;
+    } catch (e) {
+      setCheckMsg(`Could not check right now (${String((e as Error).message ?? e).slice(0, 80)}).`);
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }
+
   async function submit() {
     if (!publicKey || !g || !r) return;
+    if (pendingCreate) {
+      if (!(await resolvePending())) return;
+    }
+    setCheckMsg("");
     let vaultAddr: PublicKey | null = null;
-    const sig = await run("create", "Vault creation", async () => {
-      const { vault, ixs } = await initVaultIxs(connection, publicKey, { guardian: g, recovery: r, delaySecs, depositSol: dep });
-      vaultAddr = vault;
-      return ixs;
-    });
+    const sig = await run(
+      "create",
+      "Vault creation",
+      async () => {
+        const { vault, ixs } = await initVaultIxs(connection, publicKey, { guardian: g, recovery: r, delaySecs, depositSol: dep });
+        vaultAddr = vault;
+        return ixs;
+      },
+      {
+        onError: (e) => {
+          if (e.name === "Unconfirmed" && e.signature && vaultAddr) {
+            setPendingCreate({ sig: e.signature, vault: (vaultAddr as PublicKey).toBase58() });
+          }
+          return false;
+        },
+      },
+    );
     if (sig && vaultAddr) router.push(`/vault/${(vaultAddr as PublicKey).toBase58()}`);
   }
 
@@ -184,8 +235,26 @@ export default function CreatePage() {
         </Card>
       )}
 
-      <Button className="w-full" disabled={!ready} busy={busy === "create"} onClick={submit}>
-        Create vault{dep > 0 ? ` and deposit ${dep} SOL` : ""}
+      {pendingCreate && (
+        <Card className="space-y-2 border-accent/60">
+          <p className="font-bold text-accent">Sent, awaiting confirmation</p>
+          <p className="text-sm text-muted">
+            Your vault transaction was sent but devnet has not confirmed it yet. It may still land. Do not create again until it is checked.
+          </p>
+          <div className="flex flex-wrap gap-3 text-sm">
+            <a className="text-accent underline" href={explorerTx(pendingCreate.sig)} target="_blank" rel="noreferrer">
+              View on Solana Explorer ↗
+            </a>
+          </div>
+          <Button variant="secondary" busy={checking} onClick={() => resolvePending()}>
+            Check status
+          </Button>
+        </Card>
+      )}
+      {checkMsg && <p className="text-sm text-muted">{checkMsg}</p>}
+
+      <Button className="w-full" disabled={!ready || checking} busy={busy === "create"} onClick={submit}>
+        {pendingCreate ? "Check the first attempt" : `Create vault${dep > 0 ? ` and deposit ${dep} SOL` : ""}`}
       </Button>
     </div>
   );

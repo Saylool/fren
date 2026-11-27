@@ -1,11 +1,42 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
+import { useConnection } from "@solana/wallet-adapter-react";
+import { RPC_OVERRIDE_REJECTED } from "@/lib/config";
+import { isDevnetRpc } from "@/lib/fren";
 import { WalletButton } from "./WalletButton";
+
+/** Shown before any wallet opens when the app is not really talking to devnet. */
+function NetworkBanner() {
+  const { connection } = useConnection();
+  const [wrong, setWrong] = useState(false);
+  useEffect(() => {
+    let live = true;
+    isDevnetRpc(connection)
+      .then((ok) => live && setWrong(!ok))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [connection]);
+  if (!wrong && !RPC_OVERRIDE_REJECTED) return null;
+  return (
+    <div className="border-b border-danger/60 bg-danger/15 px-4 py-2 text-center text-sm">
+      {wrong ? (
+        <><b className="text-danger">Wrong network:</b> the RPC is not Solana devnet. Transactions are blocked.</>
+      ) : (
+        <><b className="text-danger">RPC override ignored:</b> NEXT_PUBLIC_RPC_URL does not contain &quot;devnet&quot;, so wallets would treat it as mainnet. Using the public devnet RPC.</>
+      )}{" "}
+      Keep your wallet on <b>Devnet</b> too.
+    </div>
+  );
+}
 
 export default function Header() {
   return (
     <header className="sticky top-0 z-40 border-b border-line/60 bg-ink/90 backdrop-blur">
+      <NetworkBanner />
       <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
         <Link href="/" className="flex items-center gap-2">
           <Logo />

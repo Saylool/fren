@@ -4,6 +4,7 @@ import { Buffer } from "buffer";
 import { useMemo, type ReactNode } from "react";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
+import { WalletAdapterNetwork } from "@solana/wallet-adapter-base";
 import { SolflareWalletAdapter } from "@solana/wallet-adapter-wallets";
 import {
   SolanaMobileWalletAdapter,
@@ -32,7 +33,8 @@ export default function Providers({ children }: { children: ReactNode }) {
         onWalletNotFound: createDefaultWalletNotFoundHandler(),
       }),
       // Phantom, Backpack etc. register themselves through Wallet Standard; Solflare added explicitly.
-      new SolflareWalletAdapter(),
+      // Network pinned: without it the Solflare SDK defaults to mainnet-beta for its own send path.
+      new SolflareWalletAdapter({ network: WalletAdapterNetwork.Devnet }),
     ];
   }, []);
 

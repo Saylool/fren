@@ -8,6 +8,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { Address, Button, Card, describeDelay, formatDuration, shortKey } from "@/components/ui";
 import { WalletButton } from "@/components/WalletButton";
 import { useTx } from "@/components/useTx";
+import { useChainNow } from "@/components/useChainNow";
 import { explorerTx } from "@/lib/config";
 import {
   approveIx,
@@ -15,7 +16,7 @@ import {
   depositIx,
   executeIx,
   fetchActivity,
-  fetchVault,
+  fetchVaultAtSlot,
   hasInstruction,
   lamportsToSol,
   recipientRentCheck,
@@ -32,18 +33,12 @@ import {
 const inputCls =
   "w-full rounded-xl border border-line bg-panel-2 px-4 py-3 font-mono text-[15px] text-text placeholder:text-muted/60 focus:border-accent focus:outline-none";
 
-/** Local clock corrected by the chain's clock offset, so the countdown matches what the program sees. */
-function useNow(offsetSecs: number) {
-  const [local, setLocal] = useState(() => Math.floor(Date.now() / 1000));
-  useEffect(() => {
-    const t = setInterval(() => setLocal(Math.floor(Date.now() / 1000)), 500);
-    return () => clearInterval(t);
-  }, []);
-  return local + offsetSecs;
-}
-
 const RETRY_MS = [1000, 2000, 4000, 8000];
 const POLL_MS = 5000;
+const HISTORY_MS = 30000;
+/** What changes on-chain when something happened to the vault (triggers a history reload). */
+const fingerprint = (v: VaultView | null) =>
+  v ? `${v.lamports}|${v.pending ? `${v.pending.requestNonce}:${v.pending.approved}:${v.pending.amount}` : "-"}` : "none";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type RentIssue = { who: "recovery" | "destination"; address: string; balance: number; rentMin: number; amount: number };
@@ -59,8 +54,7 @@ export default function VaultPage() {
   }, [params.address]);
 
   const { run, busy, publicKey, connection } = useTx();
-  const [clockOffset, setClockOffset] = useState(0);
-  const now = useNow(clockOffset);
+  const { now, synced: clockSynced } = useChainNow(connection);
   const [vault, setVault] = useState<VaultView | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading");
   const [loadErr, setLoadErr] = useState("");
@@ -75,11 +69,22 @@ export default function VaultPage() {
   const [pageUrl, setPageUrl] = useState("");
   const hasVault = useRef(false);
   const inFlight = useRef(false);
+  /** Highest slot applied so far: an HTTP answer or push from an older slot is dropped. */
+  const lastSlot = useRef(-1);
+  const lastPrint = useRef<string | null>(null);
+  const historyInFlight = useRef(false);
+  const historyAgain = useRef(false);
   const [recoveryWarn, setRecoveryWarn] = useState<{ rentMin: number } | null>(null);
 
   useEffect(() => setPageUrl(window.location.href), []);
 
-  const applyVault = useCallback((v: VaultView | null) => {
+  /** Returns true when the vault changed in a way that deserves a history reload. */
+  const applyVault = useCallback((v: VaultView | null, slot: number) => {
+    if (slot < lastSlot.current) return false; // stale: a newer state is already on screen
+    lastSlot.current = slot;
+    const print = fingerprint(v);
+    const changed = print !== lastPrint.current;
+    lastPrint.current = print;
     setVault(v);
     hasVault.current = !!v;
     setState(v ? "ready" : "missing");
@@ -88,30 +93,36 @@ export default function VaultPage() {
       setBlocked(null);
       setEarlyOk(false);
     }
+    return changed;
   }, []);
 
+  /** History: one request in flight at a time; a call during a run schedules exactly one rerun. */
   const loadActivity = useCallback(async () => {
     if (!address) return;
-    for (let i = 0; i <= 2; i++) {
-      try {
-        setActivity(await fetchActivity(connection, address));
-        setActivityState("ok");
-        return;
-      } catch {
-        await sleep(RETRY_MS[i]);
-      }
+    if (historyInFlight.current) {
+      historyAgain.current = true;
+      return;
     }
-    setActivityState("error");
-  }, [address, connection]);
-
-  const syncClock = useCallback(async () => {
+    historyInFlight.current = true;
     try {
-      const t = await connection.getBlockTime(await connection.getSlot("confirmed"));
-      if (t) setClockOffset(t - Math.floor(Date.now() / 1000));
-    } catch {
-      /* keep previous offset */
+      do {
+        historyAgain.current = false;
+        let ok = false;
+        for (let i = 0; i <= 2 && !ok; i++) {
+          try {
+            setActivity(await fetchActivity(connection, address));
+            setActivityState("ok");
+            ok = true;
+          } catch {
+            await sleep(RETRY_MS[i]);
+          }
+        }
+        if (!ok) setActivityState("error");
+      } while (historyAgain.current);
+    } finally {
+      historyInFlight.current = false;
     }
-  }, [connection]);
+  }, [address, connection]);
 
   /** Read the vault with short backoff; on failure keep the last good state and mark it stale. */
   const refresh = useCallback(async () => {
@@ -121,8 +132,8 @@ export default function VaultPage() {
     try {
       for (let i = 0; i < RETRY_MS.length; i++) {
         try {
-          applyVault(await fetchVault(connection, address));
-          loadActivity();
+          const { slot, vault: v } = await fetchVaultAtSlot(connection, address);
+          if (applyVault(v, slot)) loadActivity();
           return;
         } catch (e) {
           lastErr = e;
@@ -141,28 +152,29 @@ export default function VaultPage() {
   // Initial load, live account subscription (uses the pushed data directly), and a poll as a fallback.
   useEffect(() => {
     if (!address) return;
+    lastSlot.current = -1;
+    lastPrint.current = null;
     refresh();
-    syncClock();
     const sub = connection.onAccountChange(
       address,
-      (info) => {
+      (info, ctx) => {
         vaultFromAccountInfo(connection, address, info)
           .then((v) => {
-            applyVault(v);
-            loadActivity();
+            if (applyVault(v, ctx.slot)) loadActivity();
           })
           .catch(() => refresh());
       },
       "confirmed",
     );
+    // Vault state polls fast; history only reloads on change plus a slow safety interval.
     const poll = setInterval(refresh, POLL_MS);
-    const clock = setInterval(syncClock, 60000);
+    const history = setInterval(loadActivity, HISTORY_MS);
     return () => {
       connection.removeAccountChangeListener(sub);
       clearInterval(poll);
-      clearInterval(clock);
+      clearInterval(history);
     };
-  }, [address, connection, refresh, syncClock, applyVault, loadActivity]);
+  }, [address, connection, refresh, applyVault, loadActivity]);
 
   // Proactive: warn the guardian before a demo if a rescue would hit the empty-recipient rent rule.
   const recoveryKey = vault?.recovery.toBase58();
@@ -202,12 +214,16 @@ export default function VaultPage() {
   const isGuardian = !!publicKey && publicKey.equals(vault.guardian);
   const p = vault.pending;
   const remaining = p ? p.unlockTs - now : 0;
-  const unlocked = !!p && (p.approved || remaining <= 0);
+  // Never claim "unlocked" from the phone clock: wait for a Clock sysvar sample.
+  const unlocked = !!p && (p.approved || (clockSynced && remaining <= 0));
   const suspicious = !!p && !p.destination.equals(vault.owner) && !p.destination.equals(vault.recovery);
   const role = isOwner && isGuardian ? "owner + guardian" : isOwner ? "owner" : isGuardian ? "guardian" : publicKey ? "visitor" : null;
 
   const after = async (sig: string | null) => {
-    if (sig) await refresh();
+    if (sig) {
+      await refresh();
+      loadActivity();
+    }
   };
 
   const rentErrorHandler = (who: RentIssue["who"], addr: PublicKey, amount: number) => (e: FrenErrorInfo) => {
@@ -350,6 +366,8 @@ export default function VaultPage() {
           <div className="mt-4 rounded-xl bg-panel-2 px-4 py-4 text-center">
             {p.approved ? (
               <p className="text-xl font-bold text-ok">Approved by guardian — can execute now</p>
+            ) : !clockSynced ? (
+              <p className="animate-pulse text-lg font-semibold text-muted">Reading the chain clock…</p>
             ) : remaining > 0 ? (
               <>
                 <p className="text-sm text-muted">Unlocks in</p>
@@ -467,7 +485,7 @@ export default function VaultPage() {
       <Card>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">Activity</h2>
-          <button className="text-sm text-muted hover:text-text" onClick={refresh}>Refresh</button>
+          <button className="text-sm text-muted hover:text-text" onClick={() => { refresh(); loadActivity(); }}>Refresh</button>
         </div>
         {activityState === "error" && (
           <p className="mt-2 text-sm text-danger">Could not load history from devnet. It retries with the next refresh.</p>
@@ -487,6 +505,7 @@ export default function VaultPage() {
                   <p className="truncate text-xs text-muted">
                     {a.time ? new Date(a.time * 1000).toLocaleString() : "pending"}
                     {a.detail ? ` · ${a.detail}` : ""}
+                    {a.partial ? " · details unavailable (RPC), retrying" : ""}
                   </p>
                 </div>
                 <a className="shrink-0 text-sm text-accent" href={explorerTx(a.signature)} target="_blank" rel="noreferrer">

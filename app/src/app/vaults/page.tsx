@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { Card, describeDelay, formatDuration, shortKey } from "@/components/ui";
 import { WalletButton } from "@/components/WalletButton";
+import { useChainNow } from "@/components/useChainNow";
 import { lamportsToSol, listVaults, type VaultView } from "@/lib/fren";
 
 export default function VaultsPage() {
@@ -12,6 +13,7 @@ export default function VaultsPage() {
   const { publicKey } = useWallet();
   const [data, setData] = useState<{ owned: VaultView[]; guarded: VaultView[] } | null>(null);
   const [err, setErr] = useState("");
+  const clock = useChainNow(connection);
 
   useEffect(() => {
     if (!publicKey) return;
@@ -45,16 +47,30 @@ export default function VaultsPage() {
       {!data && !err && <Card className="animate-pulse text-muted">Searching devnet…</Card>}
       {data && (
         <>
-          <Section title="Guarding" empty="You are not the guardian of any vault." vaults={data.guarded} highlight />
-          <Section title="Owned" empty="You have no vaults yet." vaults={data.owned} />
+          <Section title="Guarding" empty="You are not the guardian of any vault." vaults={data.guarded} clock={clock} highlight />
+          <Section title="Owned" empty="You have no vaults yet." vaults={data.owned} clock={clock} />
         </>
       )}
     </div>
   );
 }
 
-function Section({ title, empty, vaults, highlight }: { title: string; empty: string; vaults: VaultView[]; highlight?: boolean }) {
-  const now = Math.floor(Date.now() / 1000);
+function Section({
+  title,
+  empty,
+  vaults,
+  highlight,
+  clock,
+}: {
+  title: string;
+  empty: string;
+  vaults: VaultView[];
+  highlight?: boolean;
+  clock: { now: number; synced: boolean };
+}) {
+  const { now, synced } = clock;
+  const status = (p: NonNullable<VaultView["pending"]>) =>
+    p.approved ? " · guardian approved" : !synced ? " · reading chain clock…" : p.unlockTs > now ? ` · unlocks in ${formatDuration(p.unlockTs - now)}` : " · unlocked";
   return (
     <section>
       <h2 className="mb-2 text-lg font-semibold text-muted">{title}</h2>
@@ -76,7 +92,7 @@ function Section({ title, empty, vaults, highlight }: { title: string; empty: st
                   {v.pending && (
                     <p className="mt-2 text-sm font-semibold text-danger">
                       Pending: {lamportsToSol(v.pending.amount)} SOL → {shortKey(v.pending.destination.toBase58())}
-                      {v.pending.unlockTs > now ? ` · unlocks in ${formatDuration(v.pending.unlockTs - now)}` : " · unlocked"}
+                      {status(v.pending)}
                     </p>
                   )}
                 </Card>

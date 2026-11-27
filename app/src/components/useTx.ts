@@ -2,14 +2,15 @@
 
 import { useCallback, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import type { TransactionInstruction } from "@solana/web3.js";
-import { FrenTxError, decodeError, sendIxs, type FrenErrorInfo } from "@/lib/fren";
+import { FrenTxError, decodeError, isDevnetRpc, sendIxs, type FrenErrorInfo } from "@/lib/fren";
 import { useToast } from "./Toasts";
 
 /** Wraps "build ixs → simulate → wallet sign → confirm" with busy state and toasts. */
 export function useTx() {
   const { connection } = useConnection();
-  const { publicKey, sendTransaction } = useWallet();
+  const { publicKey, sendTransaction, signTransaction, wallet } = useWallet();
   const { push } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -27,8 +28,18 @@ export function useTx() {
       setBusy(key);
       let sent: string | undefined;
       try {
+        // Refuse before the wallet opens if the app's RPC is not devnet.
+        const devnet = await isDevnetRpc(connection).catch(() => true); // unreachable RPC: simulation will surface it
+        if (!devnet) {
+          push({ kind: "err", title: "Wrong network", body: "The app's RPC is not Solana devnet. Nothing was sent. Fix NEXT_PUBLIC_RPC_URL." });
+          return null;
+        }
         const ixs = await build();
-        const sig = await sendIxs(connection, publicKey, sendTransaction, ixs, { onSent: (s) => (sent = s) });
+        // Desktop wallets only sign; the app broadcasts on devnet itself, so the wallet's own network setting
+        // (e.g. Phantom left on mainnet) cannot redirect the transaction. MWA keeps signAndSend on solana:devnet.
+        const isMwa = wallet?.adapter.name === SolanaMobileWalletAdapterWalletName;
+        const signTx = !isMwa && signTransaction ? signTransaction : undefined;
+        const sig = await sendIxs(connection, publicKey, sendTransaction, ixs, { onSent: (s) => (sent = s), signTx });
         push({ kind: "ok", title: `${label} confirmed`, sig });
         return sig;
       } catch (err) {
@@ -36,13 +47,19 @@ export function useTx() {
         // Once the wallet handed back a signature, always keep the Explorer link.
         const info = { ...decoded, signature: decoded.signature ?? sent };
         const handled = opts.onError?.(info);
-        if (!handled) push({ kind: "err", title: `${label} failed: ${info.name}`, body: info.message, sig: info.signature });
+        if (handled) return null;
+        if (info.name === "Unconfirmed") {
+          // Not a failure: it may well land. Keep the Explorer link visible and say so.
+          push({ kind: "info", title: `${label}: sent, awaiting confirmation`, body: info.message, sig: info.signature, sticky: true });
+        } else {
+          push({ kind: "err", title: `${label} failed: ${info.name}`, body: info.message, sig: info.signature });
+        }
         return null;
       } finally {
         setBusy(null);
       }
     },
-    [connection, publicKey, sendTransaction, push],
+    [connection, publicKey, sendTransaction, signTransaction, wallet, push],
   );
 
   return { run, busy, publicKey, connection };

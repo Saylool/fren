@@ -19,6 +19,7 @@ import {
   LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
+  SYSVAR_CLOCK_PUBKEY,
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
@@ -201,16 +202,45 @@ function normalizePending(raw: any): Pending | null {
   return null;
 }
 
-/** Rent-exempt minimum by data size. It never changes for a size, so one RPC call per size per session. */
+/**
+ * Rent-exempt minimum by data size. It never changes for a size, so one RPC call per size per session.
+ * web3.js returns 0 (instead of throwing) on a JSON-RPC error response; rent is never 0 on Solana,
+ * so 0 / non-finite is treated as a failure and never cached.
+ */
 const rentCache = new Map<number, Promise<number>>();
 export function rentFor(connection: Connection, size: number): Promise<number> {
   let r = rentCache.get(size);
   if (!r) {
-    r = connection.getMinimumBalanceForRentExemption(size);
+    r = connection.getMinimumBalanceForRentExemption(size).then((v) => {
+      if (!Number.isFinite(v) || v <= 0) throw new Error("RPC returned an invalid rent-exempt minimum");
+      return v;
+    });
     r.catch(() => rentCache.delete(size));
     rentCache.set(size, r);
   }
   return r;
+}
+
+/** Devnet genesis hash: the only reliable way to know which cluster an RPC endpoint really serves. */
+export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+const clusterCache = new WeakMap<Connection, Promise<boolean>>();
+/** Resolves true when the RPC is devnet. Cached per connection; a failed lookup is retried next time. */
+export function isDevnetRpc(connection: Connection): Promise<boolean> {
+  let r = clusterCache.get(connection);
+  if (!r) {
+    r = connection.getGenesisHash().then((h) => h === DEVNET_GENESIS);
+    r.catch(() => clusterCache.delete(connection));
+    clusterCache.set(connection, r);
+  }
+  return r;
+}
+
+/** Chain unix time from the Clock sysvar (what the program compares unlock_ts against). */
+export async function fetchChainClock(connection: Connection): Promise<number> {
+  const info = await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY, "confirmed");
+  if (!info || info.data.length < 40) throw new Error("Clock sysvar unavailable");
+  // Clock: slot u64, epoch_start_timestamp i64, epoch u64, leader_schedule_epoch u64, unix_timestamp i64
+  return Number(info.data.readBigInt64LE(32));
 }
 
 async function toView(
@@ -237,9 +267,14 @@ async function toView(
 }
 
 export async function fetchVault(connection: Connection, address: PublicKey): Promise<VaultView | null> {
-  const info = await connection.getAccountInfo(address, "confirmed");
-  if (!info || !info.owner.equals(PROGRAM_ID)) return null;
-  return toView(connection, address, info.lamports, info.data);
+  return (await fetchVaultAtSlot(connection, address)).vault;
+}
+
+/** Same as fetchVault, plus the slot the RPC read it at (so a late HTTP answer never overwrites a newer push). */
+export async function fetchVaultAtSlot(connection: Connection, address: PublicKey): Promise<{ slot: number; vault: VaultView | null }> {
+  const { context, value: info } = await connection.getAccountInfoAndContext(address, "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID)) return { slot: context.slot, vault: null };
+  return { slot: context.slot, vault: await toView(connection, address, info.lamports, info.data) };
 }
 
 /** Decode the AccountInfo delivered by an onAccountChange notification (no extra account RPC). */
@@ -471,7 +506,14 @@ export async function sendIxs(
   payer: PublicKey,
   send: Sender,
   ixs: TransactionInstruction[],
-  opts: { onSent?: (signature: string) => void } = {},
+  opts: {
+    onSent?: (signature: string) => void;
+    /**
+     * Sign-only path. When given, the wallet only signs and the app submits through ITS devnet
+     * connection, so a wallet left on mainnet can never broadcast the transaction elsewhere.
+     */
+    signTx?: (tx: VersionedTransaction) => Promise<VersionedTransaction>;
+  } = {},
 ): Promise<string> {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
   const tx = buildTx(payer, blockhash, ixs);
@@ -481,7 +523,14 @@ export async function sendIxs(
   }
   let signature: string;
   try {
-    signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
+    if (opts.signTx) {
+      const signed = await opts.signTx(tx);
+      signature = normalizeSignature(
+        await connection.sendRawTransaction(signed.serialize(), { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 }),
+      );
+    } else {
+      signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
+    }
   } catch (err) {
     throw new FrenTxError(decodeError(err));
   }
@@ -490,11 +539,18 @@ export async function sendIxs(
   try {
     res = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
   } catch (err) {
-    throw new FrenTxError({
-      name: "Unconfirmed",
-      message: `Sent, but confirmation did not arrive (${String((err as Error)?.message ?? err).slice(0, 120)}). Check Explorer before retrying.`,
-      signature,
-    });
+    // The websocket / poll may just have missed it: ask the cluster directly before giving up.
+    const st = await connection.getSignatureStatus(signature, { searchTransactionHistory: true }).catch(() => null);
+    const v = st?.value;
+    if (v && !v.err && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) return signature;
+    if (!v?.err) {
+      throw new FrenTxError({
+        name: "Unconfirmed",
+        message: `Sent, awaiting confirmation (${String((err as Error)?.message ?? err).slice(0, 100)}). It may still land: check Explorer before retrying.`,
+        signature,
+      });
+    }
+    res = { context: { slot: st!.context.slot }, value: { err: v.err } };
   }
   if (res.value.err) {
     const confirmErr = JSON.stringify(res.value.err);
@@ -517,7 +573,13 @@ export type Activity = {
   ok: boolean;
   label: string;
   detail?: string;
+  /** Details (logs) could not be loaded; label is a best guess. */
+  partial?: boolean;
 };
+
+type TxDetail = Awaited<ReturnType<Connection["getTransaction"]>>;
+/** Confirmed transaction details never change, so they are cached by signature for the whole session. */
+const txCache = new Map<string, NonNullable<TxDetail>>();
 
 const EVENT_LABELS: Record<string, string> = {
   vaultcreated: "Vault created",
@@ -550,19 +612,25 @@ export async function fetchActivity(connection: Connection, vault: PublicKey, li
   const program = getProgram(connection);
   const sigs = await connection.getSignaturesForAddress(vault, { limit }, "confirmed");
   if (!sigs.length) return [];
-  let txs: Awaited<ReturnType<Connection["getTransactions"]>>;
-  try {
-    txs = await connection.getTransactions(sigs.map((s) => s.signature), { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-  } catch {
-    txs = [];
-    for (const s of sigs) {
-      txs.push(await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => null));
+  const missing = sigs.map((s) => s.signature).filter((s) => !txCache.has(s));
+  if (missing.length) {
+    const opts = { commitment: "confirmed" as const, maxSupportedTransactionVersion: 0 };
+    let got: TxDetail[];
+    try {
+      got = await connection.getTransactions(missing, opts);
+    } catch {
+      got = [];
+      for (const s of missing) got.push(await connection.getTransaction(s, opts).catch(() => null));
     }
+    missing.forEach((s, i) => {
+      if (got[i]) txCache.set(s, got[i]!);
+    });
   }
+  const txs = sigs.map((s) => txCache.get(s.signature) ?? null);
   const parser = new EventParser(PROGRAM_ID, program.coder);
   return sigs.map((s, i) => {
     const logs = txs[i]?.meta?.logMessages ?? [];
-    const base = { signature: s.signature, time: s.blockTime ?? null, ok: !s.err };
+    const base = { signature: s.signature, time: s.blockTime ?? null, ok: !s.err, partial: !txs[i] || undefined };
     if (s.err) {
       const e = decodeError(JSON.stringify(s.err), logs);
       return { ...base, label: e.name === "NotYetUnlocked" ? "Blocked by Fren: still locked" : `Rejected: ${e.name}`, detail: e.message };
@@ -597,4 +665,23 @@ export async function fetchActivity(connection: Connection, vault: PublicKey, li
     }
     return { ...base, label: "Transaction" };
   });
+}
+
+/**
+ * Where did an "awaiting confirmation" transaction end up? Checks the signature and, when given,
+ * whether the account it creates already exists (so the create flow never submits a second vault).
+ */
+export async function checkSentTx(
+  connection: Connection,
+  signature: string,
+  createdAccount?: PublicKey,
+): Promise<{ state: "landed" | "failed" | "unknown"; err?: FrenErrorInfo }> {
+  if (createdAccount) {
+    const info = await connection.getAccountInfo(createdAccount, "confirmed");
+    if (info && info.owner.equals(PROGRAM_ID)) return { state: "landed" };
+  }
+  const st = (await connection.getSignatureStatus(signature, { searchTransactionHistory: true })).value;
+  if (!st) return { state: "unknown" };
+  if (st.err) return { state: "failed", err: { ...decodeError(JSON.stringify(st.err)), signature } };
+  return st.confirmationStatus === "processed" ? { state: "unknown" } : { state: "landed" };
 }

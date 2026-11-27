@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { BN, BorshEventCoder, utils } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import {
+  rentFor, sendIxs, FrenTxError,
   approveIx, cancelIx, executeIx, getProgram, initVaultIxs, normalizeSignature, requestWithdrawIx, rescueIx, decodeError,
   vaultFromAccountInfo, type VaultView,
 } from "../src/lib/fren";
@@ -86,6 +87,31 @@ const keyStr = (ks: { pubkey: PublicKey; isSigner: boolean }[]) => ks.map((k) =>
   assert.equal(normalizeSignature(new Uint8Array(sig)), b58);
   assert.throws(() => normalizeSignature("nope"));
   console.log("signature normalise ok (base64 → base58, base58 kept)");
+  // Round 2: rent 0 from a JSON-RPC error is rejected and not cached.
+  const c0 = new Connection("http://127.0.0.1:1");
+  let rentCalls = 0;
+  (c0 as unknown as { getMinimumBalanceForRentExemption: () => Promise<number> }).getMinimumBalanceForRentExemption = async () => (rentCalls++ ? 890880 : 0);
+  await assert.rejects(rentFor(c0, 77), /invalid rent/);
+  assert.equal(await rentFor(c0, 77), 890880, "bad rent is not cached");
+
+  // Round 2: sign-only path broadcasts through the app connection; a missed confirm that the cluster
+  // reports as confirmed resolves as success; an unknown one is "Unconfirmed" with the signature kept.
+  const fakeSig = utils.bytes.bs58.encode(Buffer.alloc(64, 7));
+  const mk = (status: unknown) =>
+    ({
+      getLatestBlockhash: async () => ({ blockhash: utils.bytes.bs58.encode(Buffer.alloc(32, 1)), lastValidBlockHeight: 1 }),
+      simulateTransaction: async () => ({ value: { err: null, logs: [] } }),
+      sendRawTransaction: async () => fakeSig,
+      confirmTransaction: async () => { throw new Error("block height exceeded"); },
+      getSignatureStatus: async () => ({ context: { slot: 1 }, value: status }),
+    }) as unknown as Connection;
+  const ix = (await initVaultIxs(c, owner, { guardian, recovery, delaySecs: 30, depositSol: 0 })).ixs;
+  const neverSend = async () => { throw new Error("wallet send must not be used on the sign-only path"); };
+  const signTx = async (t: import("@solana/web3.js").VersionedTransaction) => t;
+  assert.equal(await sendIxs(mk({ err: null, confirmationStatus: "confirmed" }), owner, neverSend, ix, { signTx }), fakeSig);
+  await assert.rejects(sendIxs(mk(null), owner, neverSend, ix, { signTx }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Unconfirmed" && e.info.signature === fakeSig && /awaiting confirmation/.test(e.info.message));
+  console.log("rent guard, sign-only send, confirm fallback ok");
   console.log("SMOKE OK");
 })().catch((e) => {
   console.error("SMOKE FAILED", e);
