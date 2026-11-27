@@ -1,0 +1,53 @@
+{
+  "reviewer": "claude-opus-5-5",
+  "round": 3,
+  "scores": {
+    "requirements": 9,
+    "authorization": 9,
+    "balances": 9,
+    "state": 9,
+    "tests": 8,
+    "overall": 9
+  },
+  "faults": [
+    {
+      "issue": "The stale-artifact guard in tests/vault.rs (program_bytes) only checks target/deploy/fren.so against src/ and Cargo.toml. It never checks target/idl/fren.json, which the frontend and guardian tooling use. A stale IDL without expected_nonce, request_nonce or StaleApproval would not be caught. The supplied IDL does match the source today.",
+      "fix": "Add the IDL to the mtime check: stat target/idl/fren.json and assert it is newer than every program source file, with the same rebuild message. Better still, add a test that loads the IDL and asserts that approve.args contains expected_nonce (u64), that Pending and Vault contain request_nonce, and that error 6013 is StaleApproval."
+    },
+    {
+      "issue": "The staleness check uses a strict `built_at > modified`. On filesystems with coarse timestamps, or after a checkout or copy that gives files the same mtime, a fresh build can be reported as stale. This fails safe, but it can block the demo.",
+      "fix": "Compare with `>=`, or compare a content hash of src/ and Cargo.toml recorded at build time instead of mtimes."
+    },
+    {
+      "issue": "The Cancelled, Executed and Rescued events do not include the request_nonce of the request they settle or clear. Only WithdrawRequested and Approved carry it. Off-chain guardian or indexer tooling therefore cannot reliably link a cancellation, execution or rescue to the nonce the guardian reviewed.",
+      "fix": "Add `request_nonce: u64` to Cancelled and Executed, taken from the pending request. Add `cleared_request_nonce: Option<u64>` to Rescued. Assert these fields in every_instruction_emits_its_event and regenerate the IDL."
+    },
+    {
+      "issue": "Gaps in nonce-binding tests: (a) after a stale approval is rejected, no test shows the guardian approving the replacement with its new nonce and executing early; (b) no test rejects a future nonce (current + 1); (c) no test shows that rescue clears an approved request and that the next request gets nonce + 1 with approved = false; (d) no test checks the error order when a non-guardian sends a stale nonce (it should be Unauthorized, 6003).",
+      "fix": "Add LiteSVM tests: approve(replacement.request_nonce) succeeds, then execute before unlock_ts succeeds with exact balance changes; approve(current + 1) returns 6013 and approved stays false; approve, rescue, request gives request_nonce == previous + 1 and approved == false, and execute before unlock returns 6000; Owner or Stranger approve with a stale nonce returns 6003."
+    },
+    {
+      "issue": "Execute has no test for the documented case of an under-rent transfer to an unfunded destination. Only rescue has one (small_rescue_can_retry_after_funding_a_fresh_recovery_address). The README says a failed transfer leaves the pending request and vault balance intact for both paths.",
+      "fix": "Add a test: request rent_minimum - 1 to a fresh destination and execute after unlock. Expect InsufficientFundsForRent, with pending.is_some() and the vault balance unchanged. Then fund the destination and confirm execute succeeds."
+    },
+    {
+      "issue": "The Vault layout has no version byte and no reserved space, so the next field change will again need fresh vaults or a custom migration. The README says this is a known limitation.",
+      "fix": "Before deploying beyond the demo, add a `version: u8` and a reserved `[u8; N]` padding to Vault so future fields can be added without changing the account size. Alternatively, ship a guarded migrate instruction that reallocates and sets request_nonce."
+    }
+  ],
+  "wrong_claims": [],
+  "keep": [
+    "approve requires the guardian signer (require_keys_eq against vault.guardian) and require_eq!(pending.request_nonce, expected_nonce, StaleApproval), so an approval is tied to one specific request",
+    "vault.request_nonce only increases (checked_add) and is never reset by cancel, execute or rescue. With no close instruction and a fixed PDA, nonces are never reused for a vault",
+    "A new Pending always starts with approved: false, so an approval does not carry over to a replacement request even when the amount and destination match",
+    "The delay check is preserved: execute requires approved || now >= unlock_ts, and the one-second-early boundary is tested",
+    "request_withdraw uses has_one = owner, cancel allows only the owner or guardian, and rescue uses has_one guardian and recovery with distinct error codes",
+    "execute pins the destination to pending.destination (DestinationMismatch), and request rejects the vault itself as destination",
+    "The rent floor is kept by withdrawable() with checked_sub, and move_lamports uses checked arithmetic and skips zero-amount transfers",
+    "init_vault rejects the default address, the owner and the vault PDA for both guardian and recovery, and validates delay bounds",
+    "The IDL matches the source: approve.expected_nonce is u64, request_nonce is in Pending, Vault, WithdrawRequested and Approved, and error 6013 is StaleApproval",
+    "The stale_approval_cannot_unlock_a_replacement_request test checks the nonce, that approved stays false, the new unlock_ts, and exact balances at the time boundary",
+    "The test harness loads the real fren.so into LiteSVM, has the stranger pay fees so balance assertions are exact, and decodes events from the logs",
+    "The README's limitations on the layout change, immutable addresses and recipient rent are accurate and match the code"
+  ]
+}

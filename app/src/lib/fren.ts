@@ -1,0 +1,600 @@
+/**
+ * Everything that knows about the on-chain Fren program lives in this file.
+ *
+ * The program is written in parallel (see ekip/brief-program-codex.md). To stay robust
+ * against small naming differences, instructions, arguments and accounts are looked up
+ * by name from the IDL with a short alias list. When the real IDL is synced
+ * (`npm run sync-idl`) nothing else in the app should need to change.
+ */
+import {
+  AnchorError,
+  BN,
+  EventParser,
+  Program,
+  utils,
+  type Idl,
+} from "@anchor-lang/core";
+import {
+  Connection,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SystemProgram,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+  type GetProgramAccountsFilter,
+} from "@solana/web3.js";
+import idlJson from "@/idl/fren.json";
+import { PROGRAM_ID } from "./config";
+
+// ---------------------------------------------------------------------------
+// Program + IDL helpers
+// ---------------------------------------------------------------------------
+
+type AnyIdl = Idl & { address: string };
+type IdlIx = {
+  name: string;
+  accounts: Array<{ name: string; signer?: boolean; writable?: boolean; address?: string; accounts?: unknown[] }>;
+  args: Array<{ name: string; type: unknown }>;
+};
+
+const RAW_IDL = { ...(idlJson as unknown as AnyIdl), address: PROGRAM_ID.toBase58() } as AnyIdl;
+
+const programCache = new WeakMap<Connection, Program>();
+export function getProgram(connection: Connection): Program {
+  let p = programCache.get(connection);
+  if (!p) {
+    // Read-only provider: we only build instructions and decode accounts; the wallet adapter signs.
+    p = new Program(RAW_IDL, { connection } as never);
+    programCache.set(connection, p);
+  }
+  return p;
+}
+
+const norm = (s: string) => s.replace(/[_\s-]/g, "").toLowerCase();
+
+/** Canonical instruction name → names the program might use. */
+const IX_ALIASES: Record<string, string[]> = {
+  initVault: ["initVault", "initializeVault", "createVault", "init", "initialize"],
+  deposit: ["deposit"],
+  requestWithdraw: ["requestWithdraw", "requestWithdrawal", "request"],
+  cancel: ["cancel", "cancelWithdraw", "cancelRequest"],
+  execute: ["execute", "executeWithdraw", "executeWithdrawal"],
+  rescue: ["rescue", "rescueFunds"],
+  approve: ["approve", "approveWithdraw", "approveEarly"],
+};
+
+/** Canonical argument name → names the program might use. */
+const ARG_ALIASES: Record<string, string[]> = {
+  vaultId: ["vaultId", "id"],
+  guardian: ["guardian"],
+  recovery: ["recovery", "recoveryAddress"],
+  delaySecs: ["delaySecs", "delay", "delaySeconds"],
+  amount: ["amount", "lamports"],
+  destination: ["destination", "to", "recipient"],
+  expectedNonce: ["expectedNonce", "nonce", "requestNonce"],
+};
+
+/** Account roles we can fill in. Signer accounts always get the connected wallet. */
+const ACCOUNT_ALIASES: Record<string, string[]> = {
+  vault: ["vault"],
+  destination: ["destination", "to", "recipient"],
+  recovery: ["recovery", "recoveryAccount"],
+  owner: ["owner"],
+  guardian: ["guardian"],
+};
+
+function findIx(program: Program, canonical: string): IdlIx {
+  const wanted = (IX_ALIASES[canonical] ?? [canonical]).map(norm);
+  const ix = (program.idl.instructions as unknown as IdlIx[]).find((i) => wanted.includes(norm(i.name)));
+  if (!ix) throw new Error(`Instruction "${canonical}" is not in the Fren IDL`);
+  return ix;
+}
+
+export function hasInstruction(connection: Connection, canonical: string) {
+  try {
+    findIx(getProgram(connection), canonical);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canonicalFor(name: string, table: Record<string, string[]>): string | undefined {
+  const n = norm(name);
+  return Object.keys(table).find((k) => table[k].map(norm).includes(n));
+}
+
+async function buildIx(
+  connection: Connection,
+  canonical: string,
+  signer: PublicKey,
+  args: Record<string, unknown>,
+  accounts: Record<string, PublicKey>,
+): Promise<TransactionInstruction> {
+  const program = getProgram(connection);
+  const ix = findIx(program, canonical);
+  const argValues = ix.args.map((a) => {
+    const key = canonicalFor(a.name, ARG_ALIASES);
+    if (!key || !(key in args)) throw new Error(`Fren IDL expects argument "${a.name}" for ${ix.name}`);
+    return args[key];
+  });
+  const accts: Record<string, PublicKey> = {};
+  for (const acc of ix.accounts) {
+    if (acc.address || acc.accounts) continue; // fixed (system program) or composite
+    if (acc.signer) {
+      accts[acc.name] = signer;
+      continue;
+    }
+    const role = canonicalFor(acc.name, ACCOUNT_ALIASES);
+    if (role && accounts[role]) accts[acc.name] = accounts[role];
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const methods = program.methods as any;
+  return methods[ix.name](...argValues).accountsPartial(accts).instruction();
+}
+
+// ---------------------------------------------------------------------------
+// Vault account
+// ---------------------------------------------------------------------------
+
+export type Pending = {
+  amount: number; // lamports
+  destination: PublicKey;
+  unlockTs: number; // unix seconds
+  approved: boolean;
+  /** Per-request nonce; the guardian's approve must echo it (program fix 1). 0 on older layouts. */
+  requestNonce: number;
+};
+
+export type VaultView = {
+  address: PublicKey;
+  owner: PublicKey;
+  guardian: PublicKey;
+  recovery: PublicKey;
+  delaySecs: number;
+  vaultId: string;
+  createdTs: number | null;
+  pending: Pending | null;
+  lamports: number;
+  /** lamports above the rent-exempt minimum */
+  withdrawable: number;
+};
+
+function vaultAccountName(program: Program) {
+  const acc = (program.idl.accounts ?? []).find((a) => norm(a.name) === "vault");
+  if (!acc) throw new Error("Vault account is not in the Fren IDL");
+  return acc.name;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const get = (o: any, ...keys: string[]) => {
+  for (const k of keys) if (o && o[k] !== undefined && o[k] !== null) return o[k];
+  return undefined;
+};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const num = (v: any): number => (v === undefined || v === null ? 0 : typeof v === "number" ? v : Number(v.toString()));
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function normalizePending(raw: any): Pending | null {
+  // Shape A (program brief): pending: Option<Pending{amount, destination, unlock_ts, approved}>
+  const p = get(raw, "pending");
+  if (p) {
+    return {
+      amount: num(get(p, "amount")),
+      destination: get(p, "destination", "to") as PublicKey,
+      unlockTs: num(get(p, "unlockTs", "unlock_ts", "eta")),
+      approved: Boolean(get(p, "approved")),
+      requestNonce: num(get(p, "requestNonce", "request_nonce", "nonce")),
+    };
+  }
+  // Shape B (research report): flat pending_active / pending_to / pending_amount / pending_eta
+  if (get(raw, "pendingActive", "pending_active")) {
+    return {
+      amount: num(get(raw, "pendingAmount", "pending_amount")),
+      destination: get(raw, "pendingTo", "pending_to", "pendingDestination") as PublicKey,
+      unlockTs: num(get(raw, "pendingEta", "pending_eta", "pendingUnlockTs")),
+      approved: Boolean(get(raw, "pendingApproved", "pending_approved")),
+      requestNonce: num(get(raw, "pendingNonce", "pending_nonce", "requestNonce")),
+    };
+  }
+  return null;
+}
+
+/** Rent-exempt minimum by data size. It never changes for a size, so one RPC call per size per session. */
+const rentCache = new Map<number, Promise<number>>();
+export function rentFor(connection: Connection, size: number): Promise<number> {
+  let r = rentCache.get(size);
+  if (!r) {
+    r = connection.getMinimumBalanceForRentExemption(size);
+    r.catch(() => rentCache.delete(size));
+    rentCache.set(size, r);
+  }
+  return r;
+}
+
+async function toView(
+  connection: Connection,
+  address: PublicKey,
+  lamports: number,
+  data: Buffer,
+): Promise<VaultView> {
+  const program = getProgram(connection);
+  const raw = program.coder.accounts.decode(vaultAccountName(program), data);
+  const rent = await rentFor(connection, data.length);
+  return {
+    address,
+    owner: get(raw, "owner"),
+    guardian: get(raw, "guardian"),
+    recovery: get(raw, "recovery"),
+    delaySecs: num(get(raw, "delaySecs", "delay_secs", "delay")),
+    vaultId: String(get(raw, "vaultId", "vault_id") ?? ""),
+    createdTs: get(raw, "createdTs", "created_ts") !== undefined ? num(get(raw, "createdTs", "created_ts")) : null,
+    pending: normalizePending(raw),
+    lamports,
+    withdrawable: Math.max(0, lamports - rent),
+  };
+}
+
+export async function fetchVault(connection: Connection, address: PublicKey): Promise<VaultView | null> {
+  const info = await connection.getAccountInfo(address, "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID)) return null;
+  return toView(connection, address, info.lamports, info.data);
+}
+
+/** Decode the AccountInfo delivered by an onAccountChange notification (no extra account RPC). */
+export async function vaultFromAccountInfo(
+  connection: Connection,
+  address: PublicKey,
+  info: { owner: PublicKey; lamports: number; data: Buffer },
+): Promise<VaultView | null> {
+  if (!info.owner.equals(PROGRAM_ID) || info.data.length === 0) return null;
+  return toView(connection, address, info.lamports, info.data);
+}
+
+/**
+ * A plain (0-data) account must end any transfer at >= this many lamports, or the runtime rejects
+ * the transfer (InsufficientFundsForRent). Matters for an unfunded recovery / destination address.
+ */
+export async function recipientRentCheck(connection: Connection, recipient: PublicKey, incomingLamports: number) {
+  const [balance, rentMin] = await Promise.all([connection.getBalance(recipient, "confirmed"), rentFor(connection, 0)]);
+  const after = balance + incomingLamports;
+  return { balance, rentMin, ok: incomingLamports === 0 || after >= rentMin, shortBy: Math.max(0, rentMin - after) };
+}
+
+export function vaultPda(owner: PublicKey, vaultId: BN): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("vault"), owner.toBuffer(), vaultId.toArrayLike(Buffer, "le", 8)],
+    PROGRAM_ID,
+  )[0];
+}
+
+const FIXED_SIZES: Record<string, number> = {
+  bool: 1, u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, u64: 8, i64: 8, u128: 16, i128: 16, pubkey: 32, publicKey: 32,
+};
+
+/** Byte offset of a top-level Vault field, or null if a variable-size field comes before it. */
+function fieldOffset(fieldName: string): number | null {
+  const types = (RAW_IDL.types ?? []) as Array<{ name: string; type: { kind: string; fields?: Array<{ name: string; type: unknown }> } }>;
+  const vault = types.find((t) => norm(t.name) === "vault");
+  if (!vault?.type.fields) return null;
+  let off = 8; // account discriminator
+  for (const f of vault.type.fields) {
+    if (norm(f.name) === norm(fieldName)) return off;
+    const size = typeof f.type === "string" ? FIXED_SIZES[f.type] : undefined;
+    if (size === undefined) return null;
+    off += size;
+  }
+  return null;
+}
+
+/** Vaults where `wallet` is the owner or the guardian. */
+export async function listVaults(connection: Connection, wallet: PublicKey) {
+  const program = getProgram(connection);
+  const name = vaultAccountName(program);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ns = (program.account as any)[name.charAt(0).toLowerCase() + name.slice(1)];
+  const byRole = async (field: "owner" | "guardian") => {
+    const offset = fieldOffset(field);
+    const filters: GetProgramAccountsFilter[] =
+      offset === null ? [] : [{ memcmp: { offset, bytes: wallet.toBase58() } }];
+    const rows: Array<{ publicKey: PublicKey; account: unknown }> = await ns.all(filters);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return rows.filter((r) => (r.account as any)[field]?.equals?.(wallet));
+  };
+  const [owned, guarded] = await Promise.all([byRole("owner"), byRole("guardian")]);
+  const addrs = [...owned, ...guarded].map((r) => r.publicKey);
+  // getMultipleAccounts accepts at most 100 keys per call.
+  const infos: Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>> = [];
+  for (let i = 0; i < addrs.length; i += 100) {
+    infos.push(...(await connection.getMultipleAccountsInfo(addrs.slice(i, i + 100), "confirmed")));
+  }
+  // Keep each view in its role bucket even if an account vanished between the two calls.
+  const views = await Promise.all(
+    addrs.map((a, i) => (infos[i] ? toView(connection, a, infos[i]!.lamports, infos[i]!.data) : Promise.resolve(null))),
+  );
+  const ok = (v: VaultView | null): v is VaultView => v !== null;
+  return {
+    owned: views.slice(0, owned.length).filter(ok),
+    guarded: views.slice(owned.length).filter(ok),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Instruction builders
+// ---------------------------------------------------------------------------
+
+export const solToLamports = (sol: number) => Math.round(sol * LAMPORTS_PER_SOL);
+export const lamportsToSol = (l: number) => l / LAMPORTS_PER_SOL;
+
+export async function initVaultIxs(
+  connection: Connection,
+  owner: PublicKey,
+  p: { guardian: PublicKey; recovery: PublicKey; delaySecs: number; depositSol: number },
+) {
+  const vaultId = new BN(Date.now());
+  const vault = vaultPda(owner, vaultId);
+  const ixs = [
+    await buildIx(
+      connection,
+      "initVault",
+      owner,
+      { vaultId, guardian: p.guardian, recovery: p.recovery, delaySecs: new BN(p.delaySecs) },
+      { vault, owner },
+    ),
+  ];
+  if (p.depositSol > 0) ixs.push(depositIx(owner, vault, p.depositSol));
+  return { vault, ixs };
+}
+
+/** Deposits are plain system transfers into the vault PDA (works with or without a deposit instruction). */
+export function depositIx(from: PublicKey, vault: PublicKey, sol: number) {
+  return SystemProgram.transfer({ fromPubkey: from, toPubkey: vault, lamports: solToLamports(sol) });
+}
+
+export const requestWithdrawIx = (c: Connection, owner: PublicKey, v: VaultView, lamports: number, destination: PublicKey) =>
+  buildIx(c, "requestWithdraw", owner, { amount: new BN(lamports), destination }, { vault: v.address, owner: v.owner });
+
+export const cancelIx = (c: Connection, signer: PublicKey, v: VaultView) =>
+  buildIx(c, "cancel", signer, {}, { vault: v.address, owner: v.owner, guardian: v.guardian });
+
+export const executeIx = (c: Connection, payer: PublicKey, v: VaultView) => {
+  if (!v.pending) throw new Error("No pending request");
+  return buildIx(c, "execute", payer, {}, { vault: v.address, destination: v.pending.destination, owner: v.owner });
+};
+
+export const rescueIx = (c: Connection, guardian: PublicKey, v: VaultView) =>
+  buildIx(c, "rescue", guardian, {}, { vault: v.address, recovery: v.recovery, owner: v.owner });
+
+/** Approves exactly the request the guardian is looking at: the program rejects a stale nonce (StaleApproval). */
+export const approveIx = (c: Connection, guardian: PublicKey, v: VaultView) => {
+  if (!v.pending) throw new Error("No pending request");
+  return buildIx(c, "approve", guardian, { expectedNonce: new BN(v.pending.requestNonce) }, { vault: v.address, owner: v.owner });
+};
+
+// ---------------------------------------------------------------------------
+// Sending + errors
+// ---------------------------------------------------------------------------
+
+export type FrenErrorInfo = { name: string; message: string; logs?: string[]; signature?: string };
+
+export class FrenTxError extends Error {
+  constructor(public info: FrenErrorInfo) {
+    super(info.message);
+  }
+}
+
+/** Turn program logs / RPC errors into { name, message } using the IDL error table. */
+export function decodeError(err: unknown, logs?: string[]): FrenErrorInfo {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let e: any = err;
+  const allLogs: string[] = [...(logs ?? [])];
+  for (let i = 0; e && i < 4; i++) {
+    if (Array.isArray(e.logs)) allLogs.push(...e.logs);
+    if (Array.isArray(e.transactionLogs)) allLogs.push(...e.transactionLogs);
+    if (e instanceof FrenTxError) return e.info;
+    e = e.error ?? e.cause;
+  }
+  const anchorErr = allLogs.length ? AnchorError.parse(allLogs) : null;
+  if (anchorErr) {
+    return { name: anchorErr.error.errorCode.code, message: anchorErr.error.errorMessage, logs: allLogs };
+  }
+  const text = [String((err as Error)?.message ?? err), ...allLogs].join("\n");
+  const hex = text.match(/custom program error: (0x[0-9a-f]+)/i);
+  const codeFromJson = text.match(/"Custom":\s*(\d+)/);
+  const code = hex ? parseInt(hex[1], 16) : codeFromJson ? Number(codeFromJson[1]) : null;
+  if (code !== null) {
+    const known = (RAW_IDL.errors ?? []).find((x) => x.code === code);
+    if (known) return { name: known.name, message: known.msg ?? known.name, logs: allLogs };
+    return { name: `Error ${code}`, message: `Program error ${code}`, logs: allLogs };
+  }
+  if (/InsufficientFundsForRent|insufficient funds for rent/i.test(text)) {
+    return {
+      name: "RecipientNeedsRent",
+      message:
+        "The receiving address is empty and this transfer is below Solana's rent minimum (~0.00089 SOL), so the runtime refused it. Nothing moved and the request is still pending. Send ~0.001 SOL to the receiving address, then retry.",
+      logs: allLogs,
+    };
+  }
+  if (/User rejected|rejected the request/i.test(text)) return { name: "Rejected", message: "You cancelled the request in your wallet." };
+  return { name: "Error", message: String((err as Error)?.message ?? err).slice(0, 240), logs: allLogs };
+}
+
+type Sender = (tx: VersionedTransaction, connection: Connection, opts?: { skipPreflight?: boolean }) => Promise<string>;
+
+/**
+ * Wallets return the signature in different encodings: Wallet Standard / browser extensions give
+ * base58, but Mobile Wallet Adapter's signAndSendTransaction (MWA 3.x on Android) gives base64.
+ * web3.js confirmTransaction needs base58, so normalise every 64-byte signature here.
+ */
+export function normalizeSignature(sig: unknown): string {
+  if (sig instanceof Uint8Array) {
+    if (sig.length === 64) return utils.bytes.bs58.encode(Buffer.from(sig));
+    throw new Error(`Wallet returned a ${sig.length}-byte signature`);
+  }
+  const s = String(sig).trim();
+  try {
+    if (utils.bytes.bs58.decode(s).length === 64) return s;
+  } catch {
+    /* not base58 */
+  }
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(s)) {
+    const bytes = Buffer.from(s, "base64");
+    if (bytes.length === 64) return utils.bytes.bs58.encode(bytes);
+  }
+  throw new Error(`Wallet returned an unrecognised signature: ${s.slice(0, 16)}…`);
+}
+
+function buildTx(payer: PublicKey, blockhash: string, ixs: TransactionInstruction[]) {
+  const msg = new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message();
+  return new VersionedTransaction(msg);
+}
+
+/** Simulation only: never touches a wallet and never sends. Returns the decoded program error, or null if it would succeed. */
+export async function simulateIxs(connection: Connection, payer: PublicKey, ixs: TransactionInstruction[]): Promise<FrenErrorInfo | null> {
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
+  const sim = await connection.simulateTransaction(buildTx(payer, blockhash, ixs), {
+    sigVerify: false,
+    replaceRecentBlockhash: true,
+    commitment: "confirmed",
+  });
+  return sim.value.err ? decodeError(JSON.stringify(sim.value.err), sim.value.logs ?? []) : null;
+}
+
+/**
+ * Simulate first (so program errors like NotYetUnlocked show up before the wallet popup),
+ * then ask the wallet to sign + send, then confirm. `onSent` fires as soon as the wallet hands back
+ * a signature, so the UI keeps the Explorer link even if confirmation later times out.
+ */
+export async function sendIxs(
+  connection: Connection,
+  payer: PublicKey,
+  send: Sender,
+  ixs: TransactionInstruction[],
+  opts: { onSent?: (signature: string) => void } = {},
+): Promise<string> {
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+  const tx = buildTx(payer, blockhash, ixs);
+  const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" });
+  if (sim.value.err) {
+    throw new FrenTxError(decodeError(JSON.stringify(sim.value.err), sim.value.logs ?? []));
+  }
+  let signature: string;
+  try {
+    signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
+  } catch (err) {
+    throw new FrenTxError(decodeError(err));
+  }
+  opts.onSent?.(signature);
+  let res: Awaited<ReturnType<Connection["confirmTransaction"]>>;
+  try {
+    res = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+  } catch (err) {
+    throw new FrenTxError({
+      name: "Unconfirmed",
+      message: `Sent, but confirmation did not arrive (${String((err as Error)?.message ?? err).slice(0, 120)}). Check Explorer before retrying.`,
+      signature,
+    });
+  }
+  if (res.value.err) {
+    const confirmErr = JSON.stringify(res.value.err);
+    const logs = await connection
+      .getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+      .then((t) => t?.meta?.logMessages ?? [])
+      .catch(() => [] as string[]); // log lookup failing must not hide the real error code
+    throw new FrenTxError({ ...decodeError(confirmErr, logs), signature });
+  }
+  return signature;
+}
+
+// ---------------------------------------------------------------------------
+// Activity feed
+// ---------------------------------------------------------------------------
+
+export type Activity = {
+  signature: string;
+  time: number | null;
+  ok: boolean;
+  label: string;
+  detail?: string;
+};
+
+const EVENT_LABELS: Record<string, string> = {
+  vaultcreated: "Vault created",
+  deposited: "Deposit",
+  withdrawrequested: "Withdrawal requested",
+  cancelled: "Request cancelled",
+  withdrawcancelled: "Request cancelled",
+  executed: "Withdrawal executed",
+  withdrawexecuted: "Withdrawal executed",
+  rescued: "Funds rescued to recovery",
+  approved: "Guardian approved early",
+};
+
+const IX_LABELS: Record<string, string> = {
+  initvault: "Vault created",
+  deposit: "Deposit",
+  requestwithdraw: "Withdrawal requested",
+  cancel: "Request cancelled",
+  execute: "Withdrawal executed",
+  rescue: "Funds rescued to recovery",
+  approve: "Guardian approved early",
+};
+
+const short = (k: unknown) => {
+  const s = String(k);
+  return s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+};
+
+export async function fetchActivity(connection: Connection, vault: PublicKey, limit = 15): Promise<Activity[]> {
+  const program = getProgram(connection);
+  const sigs = await connection.getSignaturesForAddress(vault, { limit }, "confirmed");
+  if (!sigs.length) return [];
+  let txs: Awaited<ReturnType<Connection["getTransactions"]>>;
+  try {
+    txs = await connection.getTransactions(sigs.map((s) => s.signature), { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+  } catch {
+    txs = [];
+    for (const s of sigs) {
+      txs.push(await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }).catch(() => null));
+    }
+  }
+  const parser = new EventParser(PROGRAM_ID, program.coder);
+  return sigs.map((s, i) => {
+    const logs = txs[i]?.meta?.logMessages ?? [];
+    const base = { signature: s.signature, time: s.blockTime ?? null, ok: !s.err };
+    if (s.err) {
+      const e = decodeError(JSON.stringify(s.err), logs);
+      return { ...base, label: e.name === "NotYetUnlocked" ? "Blocked by Fren: still locked" : `Rejected: ${e.name}`, detail: e.message };
+    }
+    try {
+      for (const ev of parser.parseLogs(logs)) {
+        const label = EVENT_LABELS[norm(ev.name)] ?? ev.name;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const d: any = ev.data;
+        const amount = get(d, "amount");
+        const dest = get(d, "destination", "to", "recovery", "by");
+        const detail = [amount !== undefined ? `${lamportsToSol(num(amount))} SOL` : null, dest ? `→ ${short(dest)}` : null]
+          .filter(Boolean)
+          .join(" ");
+        return { ...base, label, detail: detail || undefined };
+      }
+    } catch {
+      /* fall through to log-line parsing */
+    }
+    const ixLine = logs.find((l) => l.startsWith("Program log: Instruction: "));
+    if (ixLine) {
+      const n = norm(ixLine.replace("Program log: Instruction: ", ""));
+      return { ...base, label: IX_LABELS[n] ?? ixLine.replace("Program log: Instruction: ", "") };
+    }
+    // No program instruction → most likely a plain SOL transfer into the vault.
+    const pre = txs[i]?.meta?.preBalances;
+    const post = txs[i]?.meta?.postBalances;
+    const keys = txs[i]?.transaction.message.getAccountKeys?.().staticAccountKeys;
+    const idx = keys?.findIndex((k) => k.equals(vault)) ?? -1;
+    if (pre && post && idx >= 0 && post[idx] > pre[idx]) {
+      return { ...base, label: "Deposit", detail: `${lamportsToSol(post[idx] - pre[idx])} SOL` };
+    }
+    return { ...base, label: "Transaction" };
+  });
+}

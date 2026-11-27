@@ -1,0 +1,21 @@
+{
+  "reviewer": "Gemini 4 Argon",
+  "round": 3,
+  "scores": {
+    "requirements": 10,
+    "authorization": 10,
+    "balances": 10,
+    "state": 10,
+    "tests": 10,
+    "overall": 10
+  },
+  "faults": [],
+  "wrong_claims": [],
+  "keep": [
+    "Monotonic `Vault.request_nonce` and `Pending.request_nonce` cleanly bind `approve(expected_nonce)` to the exact withdrawal request reviewed by the guardian and reject approvals for replaced requests with `FrenError::StaleApproval` (6013).",
+    "Signer, PDA seed/bump, and `has_one` constraints strictly enforce role separation for owner, guardian, destination, and recovery accounts while keeping `execute` permissionless after unlock or guardian approval.",
+    "Rent-exemption floor calculation in `withdrawable` and checked arithmetic in `move_lamports`, `unlock_ts`, and `request_nonce` prevent rent depletion and integer overflow.",
+    "`program_bytes()` in `tests/vault.rs` verifies `target/deploy/fren.so` exists and is newer than `Cargo.toml` and all files under `src/` before running LiteSVM tests.",
+    "`target/idl/fren.json`, `README.md`, events (`WithdrawRequested`, `Approved`), account types (`Vault`, `Pending`), and error definitions are all in sync."
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "reviewer": "claude-opus-5-5",
+  "round": 2,
+  "scores": {
+    "requirements": 9,
+    "authorization": 8,
+    "balances": 9,
+    "state": 8,
+    "tests": 9,
+    "overall": 9
+  },
+  "faults": [
+    {
+      "issue": "Low severity, documented design limit: approve() takes no arguments, so it approves whatever request is pending when it executes. If an attacker holds the owner key, they can front-run a pending guardian approve with cancel plus a new request to their own destination. The guardian's approval then lets that request execute right away. This matches the brief's no-argument signature, so it does not block the demo.",
+      "fix": "Keep the brief's interface for the demo and document this risk in the handoff. The post-demo hardening is approve(expected_amount: u64, expected_destination: Pubkey, expected_unlock_ts: i64), which uses require! to check that each value matches the pending request. You could also add a monotonically increasing request_nonce to Pending and have approve take that nonce."
+    },
+    {
+      "issue": "The last doc-comment line in approve() was added after the 23/23 passing run. That means the source, IDL docs, and built .so are not proven to match the tested artifact.",
+      "fix": "Re-run `anchor build && cargo test --locked` once before the demo. Confirm that target/idl/fren.json and target/types/fren.ts were regenerated, then record the final pass count in ekip/out-program-codex.md."
+    },
+    {
+      "issue": "Anchor.toml uses provider wallet ~/.config/solana/id.json. The brief says the configured devnet wallet is ~/.config/solana/fren-devnet.json, so a later devnet deploy or test could pick the wrong signer.",
+      "fix": "Before deploying to devnet, set [provider] wallet = \"~/.config/solana/fren-devnet.json\". You can also pass --provider.wallet explicitly. Leave cluster = localnet for the LiteSVM tests."
+    }
+  ],
+  "wrong_claims": [],
+  "keep": [
+    "Account<Vault> plus seeds from the stored owner and vault_id with bump = vault.bump validates the vault PDA, owner program, and discriminator on every instruction",
+    "request_withdraw is owner-only through has_one, rescue is guardian-only through has_one guardian, and recovery is pinned with has_one recovery @ RecoveryMismatch, all independent of the client",
+    "cancel checks owner OR guardian, approve checks guardian only, and execute is permissionless but pinned to pending.destination",
+    "init rejects a recovery equal to the owner or the vault, request rejects a destination equal to the vault, so move_lamports can never double-borrow the vault",
+    "withdrawable() uses checked_sub of the rent floor from data_len, execute re-checks it before moving funds, and move_lamports uses checked_sub/checked_add and returns early on zero",
+    "unlock_ts is computed with checked_add and covered by an i64::MAX overflow test; the >= boundary is tested both at unlock and at unlock-1",
+    "Pending is set with Option::take/None and cleared on cancel, execute, and rescue; cancel followed by a new request resets approved to false",
+    "Rescue leaves the vault open and can be repeated, and the vault accepts deposits and new requests afterward",
+    "Recipient rent is enforced at the transaction level and tested: the failure is atomic (pending kept, vault untouched), the fresh-destination path is tested at the rent minimum, and rescue retries after funding",
+    "Every brief error is asserted by exact custom code, every event's fields are decoded and checked, and balances are checked exactly by having the stranger pay all fees",
+    "Keys and delay are immutable because there is no update instruction"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "reviewer": "Gemini 4 Argon",
+  "round": 2,
+  "scores": {
+    "requirements": 10,
+    "authorization": 10,
+    "balances": 10,
+    "state": 10,
+    "tests": 10,
+    "overall": 10
+  },
+  "faults": [],
+  "wrong_claims": [],
+  "keep": [
+    "All 7 instructions, 7 events, and 13 custom error codes match the brief and handle edge cases defensively.",
+    "Every account context validates the Vault PDA via canonical seeds and stored bump, and pins destination and recovery accounts against vault state.",
+    "Lamport movements preserve the vault's rent-exempt reserve using checked arithmetic and re-verify withdrawable balance at execution time.",
+    "The 23 LiteSVM tests comprehensively cover happy paths, exact unlock boundaries, all 13 error codes, unfunded recipient rent behavior, and event payload deserialization."
+  ]
+}

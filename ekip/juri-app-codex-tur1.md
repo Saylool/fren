@@ -1,0 +1,40 @@
+# Fren app jüri raporu
+
+**FAIL · 6,0/10.** Android Mobile Wallet Adapter’ın imzalayıp gönderdiği işlem zincire ulaşsa bile uygulama onu başarısız gösterebiliyor. Ayrıca erken çekim için sunulan demo düğmesi, kilit imza sırasında açılırsa gerçek bir çekim yapabiliyor.
+
+| Kriter | Puan |
+|---|---:|
+| Programla uyum | 8/10 |
+| Demoya hazır olma ve UX | 6/10 |
+| Mobil ve cüzdan desteği | 4/10 |
+| Kod kalitesi | 7/10 |
+| Hata yönetimi ve RPC dayanıklılığı | 5/10 |
+| **Ortalama** | **6,0/10** |
+
+Geçiş eşiği 8/10 ve sıfır kritik hata. Dosya sistemi salt okunur olduğu için `ekip/juri-app-codex.md` dosyasına yazamadım. Tam rapor aşağıda.
+
+## Bulgular
+
+1. **Kritik · Android’de gönderilen işlem başarısız görünebiliyor.** Kilitli MWA 3.0.1 sürümü, `signAndSendTransaction` yolunda imzayı base64 döndürüyor. `sendIxs` bu değeri doğrudan base58 bekleyen `confirmTransaction` çağrısına veriyor. Bunu gerçek `sendIxs` ve sahte cüzdan dönüşüyle çevrimdışı doğruladım. İmza RPC’ye ulaşmadan reddediliyor. Zincire gönderilmiş bir iptal veya kurtarma için kullanıcı hata görüyor ve Explorer bağlantısı alamıyor. **Düzeltme:** MWA sınırında 64 baytlık imzayı base58’e dönüştür, mevcut base58 dönüşlerini koru ve Android Chrome’da gönderim, teyit ve Explorer bağlantısını birlikte doğrula. [Providers.tsx:27](/home/samet/Desktop/dec3packhacheton/fren/app/src/components/Providers.tsx:27), [fren.ts:396](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/fren.ts:396), [MWA 3.0.1 tarayıcı kodu:193](/home/samet/Desktop/dec3packhacheton/fren/app/node_modules/@solana-mobile/wallet-adapter-mobile/lib/esm/index.browser.js:193), [MWA protokolü](https://solana-mobile.github.io/mobile-wallet-adapter/spec/spec.html#sign_and_send_transactions).
+
+2. **Yüksek · Erken deneme gerçek çekime dönüşebiliyor.** `Try to execute now`, simülasyon başarılı olursa cüzdanı açıp işleme devam ediyor. `Send it on-chain anyway` ise simülasyonu atlıyor. Kilit cüzdan onayı sırasında açılırsa program çekimi kabul edebilir. **Düzeltme:** Erken denemeyi yalnız simülasyonla tamamla ve canlı makbuz düğmesini kaldır. Videoda Explorer kanıtı gerekiyorsa önceden doğrulanmış bir başarısız devnet işlemini göster. [Vault sayfası:119](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:119), [Vault sayfası:213](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:213), [fren.ts:388](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/fren.ts:388).
+
+3. **Yüksek · Geçici RPC hatası guardian kontrollerini kaldırıyor.** Hesap veya rent sorgusu tek sefer hata verince sayfa tamamen hata kartına dönüyor. On beş saniyelik yedek sorgu, 30 saniyelik demoda müdahale süresinin yarısını tüketebilir. **Düzeltme:** Son doğrulanmış kasa durumunu güncellik uyarısıyla göster, kısa aralıkla yeniden dene ve işlem simülasyonunu koru. Hesap bildirimindeki veriyi kullanarak gereksiz RPC çağrılarını azalt. [Vault sayfası:62](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:62), [Vault sayfası:98](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:98), [fren.ts:198](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/fren.ts:198).
+
+4. **Yüksek · Küçük bakiye, boş kurtarma adresine taşınamayabiliyor.** Programın LiteSVM testi, kira tabanının altındaki bir kurtarmanın geri alındığını ve bekleyen talebin açık kaldığını gösteriyor. UI, kasa oluştururken bu koşulu açıklamıyor. **Düzeltme:** Kurtarma adresinin bakiyesini ve sıfır veri boyutu için kira tabanını kontrol et. Kurtarma tutarı bu koşula takılacaksa guardian’a somut hata ve adresi fonlama adımı göster. [Create sayfası:96](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/create/page.tsx:96), [Vault sayfası:319](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:319), [vault.rs:579](/home/samet/Desktop/dec3packhacheton/fren/program/programs/fren/tests/vault.rs:579).
+
+5. **Orta · Program yaması hesap ve etkinlik verilerinin yerleşimini değiştirdi.** Brief gereği `approve(expected_nonce)` argüman farkını puanlamadım. Ayrı bir sorun olarak, yeni program IDL’siyle ürettiğim bekleyen talepli kasada eski istemci `createdTs` değerini `100` yerine nonce olan `7` olarak okudu. `WithdrawRequested` olayına araya eklenen `owner` alanı da eski okuyucunun tutar ve hedefi yanlış baytlardan çözmesine yol açıyor. **Düzeltme:** Dağıtılacak programın IDL’sini eşitle ve smoke testinde hesap alanlarıyla `WithdrawRequested` olayının tutar ve hedefini assertion ile doğrula. [state.rs:10](/home/samet/Desktop/dec3packhacheton/fren/program/programs/fren/src/state.rs:10), [events.rs:22](/home/samet/Desktop/dec3packhacheton/fren/program/programs/fren/src/events.rs:22), [smoke-ixs.ts:17](/home/samet/Desktop/dec3packhacheton/fren/app/scripts/smoke-ixs.ts:17).
+
+6. **Orta · Onay veya geçmiş RPC’si aksadığında işlem sonucu yanıltıcı olabiliyor.** Gönderimden sonra teyit zaman aşımına uğrarsa imza kayboluyor. İşlem reddedilmişse, log almak için yapılan ek RPC çağrısı da asıl hatayı örtebiliyor. Etkinlik sorgusu hata verince ilk açılışta `No transactions yet` görünüyor. **Düzeltme:** İmzayı gönderildiği anda sakla, teyit bekleyen işlemi ayrı göster ve log sorgusu başarısız olursa teyitten gelen hata kodunu kullan. Geçmiş için yeniden deneme durumu göster. [fren.ts:394](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/fren.ts:394), [Vault sayfası:73](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:73).
+
+7. **Orta · Kasa listesi doğru filtreliyor, ancak büyüdükçe RPC sınırına takılıyor.** `owner` için 8, `guardian` için 40 bayt ofseti ve discriminator filtresi doğru. Ardından tüm adresler tek `getMultipleAccountsInfo` çağrısına gidiyor. RPC en fazla 100 adres kabul ediyor. Üstelik aynı boyuttaki kasalar için rent ayrı ayrı sorgulanıyor. **Düzeltme:** Hesapları en fazla 100’lük gruplarda oku, rent’i veri boyutuna göre önbellekle ve sonuçları sorgulanan role göre yerleştir. [fren.ts:254](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/fren.ts:254), [Solana RPC dokümanı](https://solana.com/developers/docs/rpc/http/getmultipleaccounts).
+
+8. **Orta · Geri sayım ve kalıcı adres onayı iyileştirme istiyor.** Geri sayım telefonun yerel saatini kullanıyor. Saat farkında UI, zincir kilitliyken `Unlocked` gösterebilir. Kasa oluştururken adres veya bağlı cüzdan değiştiğinde önceki onay kutusu işaretli kalıyor. **Düzeltme:** Geri sayımı zincir saatine göre hizala ve kalıcı adresleri kapsayan onayı bu değerlerden biri değiştiğinde sıfırla. [Vault sayfası:32](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:32), [Vault sayfası:107](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/vault/[address]/page.tsx:107), [Create sayfası:41](/home/samet/Desktop/dec3packhacheton/fren/app/src/app/create/page.tsx:41).
+
+## Doğrulama
+
+- Çevrimdışı smoke testi ve TypeScript kontrolü geçti. PDA’nın `[b"vault", owner, vault_id u64 LE]` türetimini, işlem hesaplarını ve imzalayanları, memcmp ofsetlerini ve `Custom 6000 → NotYetUnlocked` çözümünü kontrol ettim. Owner ve guardian düğmeleri programdaki yetkilerle uyumlu.
+- Varsayılan RPC, IDL program adresi, MWA zinciri ve Explorer bağlantıları devnet ile uyumlu. İncelenen uygulama kaynaklarında gömülü anahtar veya güvensiz HTML kullanımı görmedim. `NEXT_PUBLIC_RPC_URL` tarayıcıya açık olduğundan gizli sağlayıcı anahtarı bu değişkene konmamalı. [config.ts:4](/home/samet/Desktop/dec3packhacheton/fren/app/src/lib/config.ts:4)
+- Mobil yerleşimi kaynak koddan inceledim. Tek sütuna düşen işlem düğmeleri, büyük sayaç ve guardian QR’ı demo akışını okunur kılıyor. Yeni production build `.next/trace` yazarken salt okunur dosya sistemine takıldı. Devnet RPC’ye bu ortamdan erişemedim. 375 px ekranı ve gerçek Android Chrome imzalama akışını bağımsız olarak doğrulayamadım.
+
+**Özet:** Fren 6,0/10 ile kaldı. Demo öncesi MWA işlem teyidini düzelt, erken denemeyi simülasyonla sınırla ve guardian iptal ile kurtarmayı Android Chrome’da devnet üzerinde doğrula.

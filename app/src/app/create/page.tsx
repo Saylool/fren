@@ -1,0 +1,211 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { PublicKey } from "@solana/web3.js";
+import { Button, Card, describeDelay } from "@/components/ui";
+import { WalletButton } from "@/components/WalletButton";
+import { useTx } from "@/components/useTx";
+import { initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports } from "@/lib/fren";
+
+const PRESETS = [
+  { label: "30 s (demo)", secs: 30 },
+  { label: "1 hour", secs: 3600 },
+  { label: "24 hours", secs: 86400 },
+  { label: "7 days", secs: 7 * 86400 },
+];
+const MIN_DELAY = 10;
+const MAX_DELAY = 30 * 86400;
+
+function parseKey(s: string): PublicKey | null {
+  try {
+    const k = new PublicKey(s.trim());
+    return k;
+  } catch {
+    return null;
+  }
+}
+
+const inputCls =
+  "w-full rounded-xl border border-line bg-panel-2 px-4 py-3 font-mono text-[15px] text-text placeholder:text-muted/60 focus:border-accent focus:outline-none";
+
+export default function CreatePage() {
+  const router = useRouter();
+  const { run, busy, publicKey, connection } = useTx();
+  const [guardian, setGuardian] = useState("");
+  const [recovery, setRecovery] = useState("");
+  const [preset, setPreset] = useState<number | "custom">(30);
+  const [customVal, setCustomVal] = useState("90");
+  const [customUnit, setCustomUnit] = useState<1 | 60 | 3600 | 86400>(1);
+  const [deposit, setDeposit] = useState("0.5");
+  const [confirmed, setConfirmed] = useState(false);
+
+  const delaySecs = preset === "custom" ? Math.round(Number(customVal) * customUnit) : preset;
+  const g = parseKey(guardian);
+  const r = parseKey(recovery);
+  const dep = Number(deposit || 0);
+
+  const errors = useMemo(() => {
+    const e: Record<string, string> = {};
+    if (guardian && !g) e.guardian = "Not a valid Solana address.";
+    else if (g && publicKey && g.equals(publicKey)) e.guardian = "The guardian must be a different key from the wallet you are using now.";
+    if (recovery && !r) e.recovery = "Not a valid Solana address.";
+    else if (r && publicKey && r.equals(publicKey)) e.recovery = "Use a separate, safe address — not the wallet that could be stolen.";
+    if (!Number.isFinite(delaySecs) || delaySecs < MIN_DELAY || delaySecs > MAX_DELAY) e.delay = "Delay must be between 10 seconds and 30 days.";
+    if (!Number.isFinite(dep) || dep < 0) e.deposit = "Enter an amount in SOL (0 or more).";
+    return e;
+  }, [guardian, recovery, g, r, publicKey, delaySecs, dep]);
+
+  // The permanent-address confirmation only covers the exact values that were on screen.
+  const pkStr = publicKey?.toBase58() ?? "";
+  const gStr = g?.toBase58() ?? "";
+  const rStr = r?.toBase58() ?? "";
+  useEffect(() => setConfirmed(false), [pkStr, gStr, rStr]);
+
+  // An empty recovery address can only receive a transfer that leaves it rent-exempt.
+  const [recoveryRent, setRecoveryRent] = useState<{ balance: number; rentMin: number } | null>(null);
+  useEffect(() => {
+    setRecoveryRent(null);
+    if (!rStr) return;
+    let live = true;
+    recipientRentCheck(connection, new PublicKey(rStr), 0)
+      .then((c) => live && setRecoveryRent({ balance: c.balance, rentMin: c.rentMin }))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [connection, rStr]);
+  const recoveryUnfunded = !!recoveryRent && recoveryRent.balance < recoveryRent.rentMin;
+  const smallRescueRisk = recoveryUnfunded && solToLamports(dep) < recoveryRent!.rentMin * 2;
+
+  const ready = publicKey && g && r && Object.keys(errors).length === 0 && confirmed;
+
+  async function submit() {
+    if (!publicKey || !g || !r) return;
+    let vaultAddr: PublicKey | null = null;
+    const sig = await run("create", "Vault creation", async () => {
+      const { vault, ixs } = await initVaultIxs(connection, publicKey, { guardian: g, recovery: r, delaySecs, depositSol: dep });
+      vaultAddr = vault;
+      return ixs;
+    });
+    if (sig && vaultAddr) router.push(`/vault/${(vaultAddr as PublicKey).toBase58()}`);
+  }
+
+  if (!publicKey) {
+    return (
+      <Card className="text-center">
+        <h1 className="text-2xl font-bold">Create a vault</h1>
+        <p className="mt-2 text-muted">Connect the wallet that will own the vault. It pays the small devnet fee.</p>
+        <div className="mt-5 flex justify-center">
+          <WalletButton />
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold sm:text-3xl">Create a vault</h1>
+        <p className="mt-1 text-muted">These settings are permanent. Fren has no &quot;edit&quot; button — that is the point.</p>
+      </div>
+
+      <Card className="space-y-5">
+        <Field label="Guardian address" hint="Your second key, ideally a wallet on your phone. It can only cancel, approve early, or rescue to the recovery address." error={errors.guardian}>
+          <input className={inputCls} value={guardian} onChange={(e) => setGuardian(e.target.value)} placeholder="Paste the guardian wallet address" autoComplete="off" spellCheck={false} />
+        </Field>
+
+        <Field label="Recovery address" hint="Where the guardian's rescue sends everything. A cold wallet or another safe address you control." error={errors.recovery}>
+          <input className={inputCls} value={recovery} onChange={(e) => setRecovery(e.target.value)} placeholder="Paste the recovery address" autoComplete="off" spellCheck={false} />
+          {recoveryUnfunded && !errors.recovery && (
+            <div className={`mt-2 rounded-xl border px-3 py-2 text-sm ${smallRescueRisk ? "border-danger/60 bg-danger/10" : "border-accent/40 bg-accent/10"}`}>
+              <b className={smallRescueRisk ? "text-danger" : "text-accent"}>This recovery address is empty.</b> Solana only lets a transfer into an empty
+              address go through if it leaves at least {lamportsToSol(recoveryRent!.rentMin)} SOL there, so a small rescue would be refused.{" "}
+              <b>Fix:</b> send ~0.001 SOL to the recovery address once (before or after creating the vault).
+            </div>
+          )}
+        </Field>
+
+        <Field label="Withdrawal delay" hint={`Every withdrawal waits ${Number.isFinite(delaySecs) ? describeDelay(delaySecs) : "—"} before it can execute.`} error={errors.delay}>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {PRESETS.map((p) => (
+              <button
+                key={p.secs}
+                type="button"
+                onClick={() => setPreset(p.secs)}
+                className={`min-h-11 rounded-xl border px-3 text-sm font-semibold ${preset === p.secs ? "border-accent bg-accent/15 text-accent" : "border-line bg-panel-2 text-text"}`}
+              >
+                {p.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPreset("custom")}
+              className={`min-h-11 rounded-xl border px-3 text-sm font-semibold ${preset === "custom" ? "border-accent bg-accent/15 text-accent" : "border-line bg-panel-2 text-text"}`}
+            >
+              Custom
+            </button>
+          </div>
+          {preset === "custom" && (
+            <div className="mt-2 flex gap-2">
+              <input className={inputCls} inputMode="decimal" value={customVal} onChange={(e) => setCustomVal(e.target.value)} />
+              <select
+                className="rounded-xl border border-line bg-panel-2 px-3 text-text"
+                value={customUnit}
+                onChange={(e) => setCustomUnit(Number(e.target.value) as 1 | 60 | 3600 | 86400)}
+              >
+                <option value={1}>seconds</option>
+                <option value={60}>minutes</option>
+                <option value={3600}>hours</option>
+                <option value={86400}>days</option>
+              </select>
+            </div>
+          )}
+        </Field>
+
+        <Field label="Initial deposit (SOL)" hint="Sent into the vault in the same transaction. You can deposit more later." error={errors.deposit}>
+          <input className={inputCls} inputMode="decimal" value={deposit} onChange={(e) => setDeposit(e.target.value)} />
+        </Field>
+      </Card>
+
+      {g && r && !errors.guardian && !errors.recovery && (
+        <Card className="space-y-3 border-accent/40">
+          <h2 className="text-lg font-semibold">Check these once more — they can never change</h2>
+          <Summary label="Owner (you)" value={publicKey.toBase58()} />
+          <Summary label="Guardian" value={g.toBase58()} />
+          <Summary label="Recovery" value={r.toBase58()} />
+          <p className="text-sm text-muted">
+            Delay: <b className="text-text">{describeDelay(delaySecs)}</b> · Deposit: <b className="text-text">{dep} SOL</b>
+          </p>
+          <label className="flex items-start gap-3 text-sm">
+            <input type="checkbox" className="mt-1 h-5 w-5 accent-[#f6b73c]" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+            <span>I checked all three addresses. I understand they are permanent.</span>
+          </label>
+        </Card>
+      )}
+
+      <Button className="w-full" disabled={!ready} busy={busy === "create"} onClick={submit}>
+        Create vault{dep > 0 ? ` and deposit ${dep} SOL` : ""}
+      </Button>
+    </div>
+  );
+}
+
+function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="mb-1.5 block font-semibold">{label}</label>
+      {children}
+      {error ? <p className="mt-1.5 text-sm text-danger">{error}</p> : hint && <p className="mt-1.5 text-sm text-muted">{hint}</p>}
+    </div>
+  );
+}
+
+function Summary({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-xs uppercase tracking-wide text-muted">{label}</p>
+      <p className="break-all font-mono text-sm">{value}</p>
+    </div>
+  );
+}
