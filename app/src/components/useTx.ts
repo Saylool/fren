@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { SolanaMobileWalletAdapterWalletName } from "@solana-mobile/wallet-adapter-mobile";
 import type { TransactionInstruction } from "@solana/web3.js";
-import { FrenTxError, decodeError, isDevnetRpc, sendIxs, type FrenErrorInfo } from "@/lib/fren";
+import { FrenTxError, RPC_TIMEOUT_MS, decodeError, isDevnetRpc, sendIxs, withTimeout, type FrenErrorInfo } from "@/lib/fren";
 import { useToast } from "./Toasts";
 
 /** Wraps "build ixs → simulate → wallet sign → confirm" with busy state and toasts. */
@@ -23,6 +23,8 @@ export function useTx() {
         onError?: (e: FrenErrorInfo) => boolean | void;
         /** Signature known (sign-only path: before broadcast). Persist it to guard against resubmits. */
         onSigned?: (p: { signature: string; lastValidBlockHeight: number }) => void;
+        /** Right before the wallet opens (after simulation). Persist the attempt here so a lost wallet reply cannot lose it. */
+        onBeforeWallet?: (p: { lastValidBlockHeight: number }) => void;
       } = {},
     ): Promise<string | null> => {
       if (!publicKey) {
@@ -33,7 +35,7 @@ export function useTx() {
       let sent: string | undefined;
       try {
         // Refuse before the wallet opens if the app's RPC is not devnet.
-        const devnet = await isDevnetRpc(connection).catch(() => true); // unreachable RPC: simulation will surface it
+        const devnet = await withTimeout(isDevnetRpc(connection), RPC_TIMEOUT_MS, "getGenesisHash").catch(() => true); // unreachable RPC: simulation will surface it
         if (!devnet) {
           push({ kind: "err", title: "Wrong network", body: "The app's RPC is not Solana devnet. Nothing was sent. Fix NEXT_PUBLIC_RPC_URL." });
           return null;
@@ -49,6 +51,7 @@ export function useTx() {
             sent = p.signature;
             opts.onSigned?.(p);
           },
+          onBeforeWallet: opts.onBeforeWallet,
           signTx,
         });
         push({ kind: "ok", title: `${label} confirmed`, sig });

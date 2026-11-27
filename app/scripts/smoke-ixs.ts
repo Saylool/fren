@@ -7,10 +7,10 @@ import { Connection, Keypair, PublicKey, SendTransactionError } from "@solana/we
 import {
   rentFor, sendIxs, FrenTxError, checkSentTx,
   approveIx, cancelIx, executeIx, getProgram, initVaultIxs, normalizeSignature, requestWithdrawIx, rescueIx, decodeError,
-  vaultFromAccountInfo, type VaultView,
+  vaultFromAccountInfo, vaultPda, RpcTimeoutError, type VaultView,
 } from "../src/lib/fren";
 import { PROGRAM_ID } from "../src/lib/config";
-import { clearPendingCreate, loadPendingCreate, savePendingCreate } from "../src/lib/pendingCreate";
+import { clearAttemptId, clearPendingCreate, loadAttemptId, loadPendingCreate, saveAttemptId, savePendingCreate } from "../src/lib/pendingCreate";
 
 const c = new Connection("http://127.0.0.1:1"); // never contacted (rent is stubbed below)
 (c as unknown as { getMinimumBalanceForRentExemption: (n: number) => Promise<number> }).getMinimumBalanceForRentExemption = async (n) =>
@@ -181,6 +181,53 @@ const keyStr = (ks: { pubkey: PublicKey; isSigner: boolean }[]) => ks.map((k) =>
   assert.equal(loadPendingCreate(owner.toBase58(), bad), null);
   clearPendingCreate(owner.toBase58(), bad);
   console.log("confirm timeout, pending/expired, pending-create persistence ok");
+
+  // Round 4 / finding 1: MWA (signAndSend) with an ambiguous reply. The attempt is reported before the wallet
+  // opens, a reply without signature is "Unconfirmed" (never a plain failure), and retries reuse the same vault_id.
+  const order: string[] = [];
+  const mwaLost = async () => { order.push("wallet"); throw new Error("Session closed / websocket dropped"); };
+  await assert.rejects(
+    sendIxs(mk(null), owner, mwaLost, ix, { onBeforeWallet: (p) => order.push(`before@${p.lastValidBlockHeight}`) }),
+    (e: unknown) => e instanceof FrenTxError && e.info.name === "Unconfirmed" && !e.info.signature && e.info.lastValidBlockHeight === 1,
+  );
+  assert.deepEqual(order, ["before@1", "wallet"], "attempt persisted BEFORE the wallet opens");
+  const mwaDecline = async () => { throw new Error("User rejected the request."); };
+  await assert.rejects(sendIxs(mk(null), owner, mwaDecline, ix), (e: unknown) => e instanceof FrenTxError && e.info.name === "Rejected");
+  const id = "1764200000000";
+  const a1 = await initVaultIxs(c, owner, { guardian, recovery, delaySecs: 30, depositSol: 0.1, vaultId: id });
+  const a2 = await initVaultIxs(c, owner, { guardian, recovery, delaySecs: 30, depositSol: 0.1, vaultId: id });
+  assert.ok(a1.vault.equals(a2.vault) && a1.vault.equals(vaultPda(owner, new BN(id))) && a1.vaultId === id, "retry → same vault PDA");
+  saveAttemptId(owner.toBase58(), id, ls);
+  assert.equal(loadAttemptId(owner.toBase58(), ls), id, "attempt id survives reload");
+  assert.equal(loadAttemptId(guardian.toBase58(), ls), null);
+  clearAttemptId(owner.toBase58(), ls);
+  assert.equal(loadAttemptId(owner.toBase58(), ls), null);
+  assert.equal(loadAttemptId(owner.toBase58(), bad), null);
+  saveAttemptId(owner.toBase58(), id, bad);
+  // PDA query with no signature: landed if the vault exists, else pending/expired by block height.
+  assert.equal((await checkSentTx(acct(true, null, 0), undefined, vault, 10)).state, "landed");
+  assert.equal((await checkSentTx(acct(false, null, 11), undefined, vault, 10)).state, "expired");
+  console.log("MWA ambiguous reply → Unconfirmed, persisted before wallet, same vault_id ok");
+
+  // Round 4 / finding 2: hung sendRawTransaction and hung status queries are capped.
+  const never = () => new Promise<never>(() => {});
+  const t1 = Date.now();
+  let rawSends = 0;
+  const hungSend = Object.assign(mk(null), { sendRawTransaction: () => (rawSends++, never()), confirmTransaction: never, getBlockHeight: async () => 1 }) as unknown as Connection;
+  await assert.rejects(sendIxs(hungSend, owner, neverSend, ix, { signTx, confirmTimeoutMs: 50, rpcTimeoutMs: 50 }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Unconfirmed" && e.info.signature === fakeSig);
+  assert.equal(rawSends, 2, "hung send: same bytes re-broadcast once, then resolved by status");
+  const hungStatus = Object.assign(mk(null), { getAccountInfo: async () => null, getSignatureStatus: never, getBlockHeight: never }) as unknown as Connection;
+  await assert.rejects(checkSentTx(hungStatus, fakeSig, vault, 10, 50), (e: unknown) => e instanceof RpcTimeoutError);
+  const hungAcct = Object.assign(mk(null), { getAccountInfo: never }) as unknown as Connection;
+  await assert.rejects(checkSentTx(hungAcct, undefined, vault, undefined, 50), (e: unknown) => e instanceof RpcTimeoutError);
+  const hungHeight = Object.assign(mk(null), { getAccountInfo: async () => null, getBlockHeight: never }) as unknown as Connection;
+  assert.equal((await checkSentTx(hungHeight, fakeSig, vault, 10, 50)).state, "pending", "height unknown → never claims expired");
+  const hungAll = Object.assign(mk(null), { sendRawTransaction: never, confirmTransaction: never, getSignatureStatus: never, getBlockHeight: never }) as unknown as Connection;
+  await assert.rejects(sendIxs(hungAll, owner, neverSend, ix, { signTx, confirmTimeoutMs: 50, rpcTimeoutMs: 50 }), (e: unknown) =>
+    e instanceof FrenTxError && e.info.name === "Unconfirmed" && e.info.signature === fakeSig);
+  assert.ok(Date.now() - t1 < 5000, "every hung RPC returns on its timeout");
+  console.log("send / status timeouts ok");
   console.log("SMOKE OK");
 })().catch((e) => {
   console.error("SMOKE FAILED", e);

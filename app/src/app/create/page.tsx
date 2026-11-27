@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PublicKey } from "@solana/web3.js";
 import { Button, Card, describeDelay } from "@/components/ui";
 import { WalletButton } from "@/components/WalletButton";
 import { useTx } from "@/components/useTx";
 import { explorerTx } from "@/lib/config";
-import { checkSentTx, initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports } from "@/lib/fren";
-import { clearPendingCreate, loadPendingCreate, savePendingCreate, type PendingCreate } from "@/lib/pendingCreate";
+import { checkSentTx, initVaultIxs, lamportsToSol, recipientRentCheck, solToLamports, vaultPda } from "@/lib/fren";
+import { BN } from "@anchor-lang/core";
+import {
+  clearAttemptId, clearPendingCreate, loadAttemptId, loadPendingCreate, saveAttemptId, savePendingCreate, type PendingCreate,
+} from "@/lib/pendingCreate";
 
 const PRESETS = [
   { label: "30 s (demo)", secs: 30 },
@@ -107,6 +110,8 @@ export default function CreatePage() {
       const res = await checkSentTx(connection, p.sig, new PublicKey(p.vault), p.lastValidBlockHeight);
       if (res.state === "landed") {
         setPending(null, p.owner);
+        clearAttemptId(p.owner);
+        attemptRef.current = null;
         router.push(`/vault/${p.vault}`);
         return false;
       }
@@ -127,7 +132,8 @@ export default function CreatePage() {
       );
       return false;
     } catch (e) {
-      setCheckMsg(`Could not check right now (${String((e as Error).message ?? e).slice(0, 80)}).`);
+      // RPC down or timed out: the pending record stays, the card keeps a "Check status again" button.
+      setCheckMsg(`Could not check right now (${String((e as Error).message ?? e).slice(0, 80)}). Nothing is lost; check status again in a moment.`);
       return false;
     } finally {
       setChecking(false);
@@ -143,43 +149,68 @@ export default function CreatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pkStr]);
 
+  /** vault_id of the current attempt (in-memory copy, in case storage is unavailable). */
+  const attemptRef = useRef<{ owner: string; id: string } | null>(null);
+
   async function submit() {
     if (!publicKey || !g || !r) return;
-    if (pendingCreate) {
-      if (!(await resolvePending())) return;
+    const owner = publicKey.toBase58();
+    // Re-read storage: another tab may have started an attempt since this one loaded.
+    const stored = loadPendingCreate(owner) ?? (pendingCreate?.owner === owner ? pendingCreate : null);
+    if (stored) {
+      setPendingCreateState(stored);
+      if (!(await resolvePending(stored))) return;
     }
     setCheckMsg("");
-    const owner = publicKey.toBase58();
-    let vaultAddr: PublicKey | null = null;
+    // Same vault_id for every retry of this create → same PDA → never a second vault.
+    const vaultId =
+      stored?.vaultId ?? (attemptRef.current?.owner === owner ? attemptRef.current.id : null) ?? loadAttemptId(owner) ?? String(Date.now());
+    attemptRef.current = { owner, id: vaultId };
+    saveAttemptId(owner, vaultId);
+    const vault = vaultPda(publicKey, new BN(vaultId));
+    const vaultStr = vault.toBase58();
+    // A reused id whose vault already exists means an earlier attempt landed: go there instead of failing.
+    try {
+      if ((await checkSentTx(connection, undefined, vault)).state === "landed") {
+        clearAttemptId(owner);
+        attemptRef.current = null;
+        router.push(`/vault/${vaultStr}`);
+        return;
+      }
+    } catch (e) {
+      setCheckMsg(`Could not reach devnet (${String((e as Error).message ?? e).slice(0, 80)}). Nothing was sent; try again.`);
+      return;
+    }
+    const base = { owner, vault: vaultStr, vaultId, at: Date.now() };
+    let current: PendingCreate = base;
     const sig = await run(
       "create",
       "Vault creation",
-      async () => {
-        const { vault, ixs } = await initVaultIxs(connection, publicKey, { guardian: g, recovery: r, delaySecs, depositSol: dep });
-        vaultAddr = vault;
-        return ixs;
-      },
+      async () => (await initVaultIxs(connection, publicKey, { guardian: g, recovery: r, delaySecs, depositSol: dep, vaultId })).ixs,
       {
-        onSigned: ({ signature, lastValidBlockHeight }) => {
-          if (vaultAddr) setPending({ owner, vault: (vaultAddr as PublicKey).toBase58(), sig: signature, lastValidBlockHeight, at: Date.now() }, owner);
-        },
+        // Persisted BEFORE the wallet opens (MWA may never return a signature).
+        onBeforeWallet: ({ lastValidBlockHeight }) => setPending((current = { ...base, lastValidBlockHeight }), owner),
+        onSigned: ({ signature, lastValidBlockHeight }) => setPending((current = { ...current, sig: signature, lastValidBlockHeight }), owner),
         onError: (e) => {
           // Only "Unconfirmed" keeps the guard; any definite outcome (rejected, failed, expired) clears it.
+          // The attempt id is kept either way, so the next try targets the same PDA.
           if (e.name !== "Unconfirmed") setPending(null, owner);
-          else if (e.signature && vaultAddr) {
-            setPending(
-              { owner, vault: (vaultAddr as PublicKey).toBase58(), sig: e.signature, lastValidBlockHeight: e.lastValidBlockHeight, at: Date.now() },
-              owner,
-            );
+          else {
+            current = { ...current, sig: e.signature ?? current.sig, lastValidBlockHeight: e.lastValidBlockHeight ?? current.lastValidBlockHeight };
+            setPending(current, owner);
+            // No signature (ambiguous MWA reply): ask devnet about the PDA right away.
+            if (!current.sig) void resolvePending(current);
           }
           if (e.name === "Expired") setCheckMsg("The transaction expired without landing. Nothing was created; you can submit again.");
           return false;
         },
       },
     );
-    if (sig && vaultAddr) {
+    if (sig) {
       setPending(null, owner);
-      router.push(`/vault/${(vaultAddr as PublicKey).toBase58()}`);
+      clearAttemptId(owner);
+      attemptRef.current = null;
+      router.push(`/vault/${vaultStr}`);
     }
   }
 
@@ -291,7 +322,7 @@ export default function CreatePage() {
             )}
           </div>
           <Button variant="secondary" busy={checking} onClick={() => resolvePending()}>
-            Check status
+            {checkMsg ? "Check status again" : "Check status"}
           </Button>
         </Card>
       )}

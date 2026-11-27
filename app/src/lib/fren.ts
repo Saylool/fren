@@ -367,9 +367,10 @@ export const lamportsToSol = (l: number) => l / LAMPORTS_PER_SOL;
 export async function initVaultIxs(
   connection: Connection,
   owner: PublicKey,
-  p: { guardian: PublicKey; recovery: PublicKey; delaySecs: number; depositSol: number },
+  p: { guardian: PublicKey; recovery: PublicKey; delaySecs: number; depositSol: number; vaultId?: string },
 ) {
-  const vaultId = new BN(Date.now());
+  // A retry passes the SAME vault_id: same PDA, so a second attempt can never create a second vault.
+  const vaultId = new BN(p.vaultId ?? String(Date.now()));
   const vault = vaultPda(owner, vaultId);
   const ixs = [
     await buildIx(
@@ -381,7 +382,7 @@ export async function initVaultIxs(
     ),
   ];
   if (p.depositSol > 0) ixs.push(depositIx(owner, vault, p.depositSol));
-  return { vault, ixs };
+  return { vault, vaultId: vaultId.toString(), ixs };
 }
 
 /** Deposits are plain system transfers into the vault PDA (works with or without a deposit instruction). */
@@ -500,6 +501,28 @@ export async function simulateIxs(connection: Connection, payer: PublicKey, ixs:
 
 /** How long the app waits for a confirmation before asking the cluster itself (confirmTransaction can hang). */
 export const CONFIRM_TIMEOUT_MS = 45_000;
+/** Cap for every single RPC call around a send (broadcast, block height, status, account lookups). */
+export const RPC_TIMEOUT_MS = 20_000;
+
+export class RpcTimeoutError extends Error {}
+
+/** Rejects with RpcTimeoutError after `ms`; the underlying request is left to settle on its own. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(new RpcTimeoutError(`${what}: no RPC reply after ${Math.round(ms / 1000)} s`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** MWA errors that definitely mean nothing was signed/submitted (user declined, not authorised). */
+function isDefiniteWalletRefusal(err: unknown): boolean {
+  if (decodeError(err).name === "Rejected") return true;
+  const t = String((err as Error)?.message ?? err) + String((err as { code?: unknown })?.code ?? "");
+  return /declined|NOT_SIGNED|not signed|AUTHORIZATION_FAILED|not authori[sz]ed|WalletNotConnected|WalletNotReady/i.test(t);
+}
 
 /** A JSON-RPC error reply means the node refused the tx and did not forward it, except "already processed". */
 function isDefiniteSendRejection(err: unknown): boolean {
@@ -507,10 +530,12 @@ function isDefiniteSendRejection(err: unknown): boolean {
   return !/already been processed|AlreadyProcessed/i.test(String(err.message));
 }
 
-function unconfirmedError(signature: string, lastValidBlockHeight: number, why: string): FrenTxError {
+function unconfirmedError(signature: string | undefined, lastValidBlockHeight: number, why: string): FrenTxError {
   return new FrenTxError({
     name: "Unconfirmed",
-    message: `Sent, awaiting confirmation (${why.slice(0, 100)}). It may still land until block height ${lastValidBlockHeight}: check Explorer before retrying.`,
+    message: signature
+      ? `Sent, awaiting confirmation (${why.slice(0, 100)}). It may still land until block height ${lastValidBlockHeight}: check Explorer before retrying.`
+      : `The wallet gave no clear answer (${why.slice(0, 100)}), so it may have been sent. It can land until block height ${lastValidBlockHeight}: check status before retrying.`,
     signature,
     lastValidBlockHeight,
   });
@@ -532,20 +557,29 @@ export async function sendIxs(
     onSent?: (signature: string) => void;
     /** Fires as soon as the signature is known (sign-only path: before broadcasting). */
     onSigned?: (p: { signature: string; lastValidBlockHeight: number }) => void;
+    /** Fires after simulation, right BEFORE the wallet opens: persist anything a lost wallet reply must not lose. */
+    onBeforeWallet?: (p: { lastValidBlockHeight: number }) => void;
     /**
      * Sign-only path. When given, the wallet only signs and the app submits through ITS devnet
      * connection, so a wallet left on mainnet can never broadcast the transaction elsewhere.
      */
     signTx?: (tx: VersionedTransaction) => Promise<VersionedTransaction>;
     confirmTimeoutMs?: number;
+    rpcTimeoutMs?: number;
   } = {},
 ): Promise<string> {
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+  const rpcMs = opts.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
+  const { blockhash, lastValidBlockHeight } = await withTimeout(connection.getLatestBlockhash("confirmed"), rpcMs, "getLatestBlockhash");
   const tx = buildTx(payer, blockhash, ixs);
-  const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" });
+  const sim = await withTimeout(
+    connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }),
+    rpcMs,
+    "simulateTransaction",
+  );
   if (sim.value.err) {
     throw new FrenTxError(decodeError(JSON.stringify(sim.value.err), sim.value.logs ?? []));
   }
+  opts.onBeforeWallet?.({ lastValidBlockHeight });
   let signature: string;
   if (opts.signTx) {
     let signed: VersionedTransaction;
@@ -560,17 +594,23 @@ export async function sendIxs(
     opts.onSigned?.({ signature, lastValidBlockHeight });
     const bytes = signed.serialize();
     try {
-      await connection.sendRawTransaction(bytes, { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 });
+      await withTimeout(
+        connection.sendRawTransaction(bytes, { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 }),
+        rpcMs,
+        "sendRawTransaction",
+      );
     } catch (err) {
       if (isDefiniteSendRejection(err)) throw new FrenTxError(decodeError(err));
-      // Ambiguous: it may be on its way. Re-broadcasting the SAME bytes is idempotent (same signature).
-      await connection.sendRawTransaction(bytes, { skipPreflight: true, maxRetries: 5 }).catch(() => {});
+      // Ambiguous (incl. timeout): it may be on its way. Re-broadcasting the SAME bytes is idempotent (same signature).
+      await withTimeout(connection.sendRawTransaction(bytes, { skipPreflight: true, maxRetries: 5 }), rpcMs, "sendRawTransaction").catch(() => {});
     }
   } else {
     try {
       signature = normalizeSignature(await send(tx, connection, { skipPreflight: false }));
     } catch (err) {
-      throw new FrenTxError(decodeError(err));
+      // MWA signs AND sends: without a signature we cannot tell whether it went out unless the wallet clearly refused.
+      if (isDefiniteWalletRefusal(err)) throw new FrenTxError(decodeError(err));
+      throw unconfirmedError(undefined, lastValidBlockHeight, String((err as Error)?.message ?? err));
     }
     opts.onSigned?.({ signature, lastValidBlockHeight });
   }
@@ -587,7 +627,7 @@ export async function sendIxs(
   } catch (err) {
     // Websocket / poll may have missed it or hung: ask the cluster directly before giving up.
     const why = String((err as Error)?.message ?? err);
-    const st = await checkSentTx(connection, signature, undefined, lastValidBlockHeight).catch(() => ({ state: "pending" as const, err: undefined }));
+    const st = await checkSentTx(connection, signature, undefined, lastValidBlockHeight, rpcMs).catch(() => ({ state: "pending" as const, err: undefined }));
     if (st.state === "landed") return signature;
     if (st.state === "expired") {
       throw new FrenTxError({
@@ -603,8 +643,7 @@ export async function sendIxs(
   }
   if (res.value.err) {
     const confirmErr = JSON.stringify(res.value.err);
-    const logs = await connection
-      .getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+    const logs = await withTimeout(connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }), rpcMs, "getTransaction")
       .then((t) => t?.meta?.logMessages ?? [])
       .catch(() => [] as string[]); // log lookup failing must not hide the real error code
     throw new FrenTxError({ ...decodeError(confirmErr, logs), signature });
@@ -727,14 +766,19 @@ export async function checkSentTx(
   signature: string | undefined,
   createdAccount?: PublicKey,
   lastValidBlockHeight?: number,
+  timeoutMs = RPC_TIMEOUT_MS,
 ): Promise<{ state: "landed" | "failed" | "pending" | "expired"; err?: FrenErrorInfo; rawErr?: unknown }> {
+  // Every query is capped: a hung RPC rejects with RpcTimeoutError, callers keep the pending record and let the user re-check.
   // Height is read FIRST: if it is already past the limit, anything not found below can never appear later.
-  const height = lastValidBlockHeight != null ? await connection.getBlockHeight("finalized").catch(() => null) : null;
+  const height =
+    lastValidBlockHeight != null ? await withTimeout(connection.getBlockHeight("finalized"), timeoutMs, "getBlockHeight").catch(() => null) : null;
   if (createdAccount) {
-    const info = await connection.getAccountInfo(createdAccount, "confirmed");
+    const info = await withTimeout(connection.getAccountInfo(createdAccount, "confirmed"), timeoutMs, "getAccountInfo");
     if (info && info.owner.equals(PROGRAM_ID)) return { state: "landed" };
   }
-  const st = signature ? (await connection.getSignatureStatus(signature, { searchTransactionHistory: true })).value : null;
+  const st = signature
+    ? (await withTimeout(connection.getSignatureStatus(signature, { searchTransactionHistory: true }), timeoutMs, "getSignatureStatus")).value
+    : null;
   if (st?.err) return { state: "failed", err: { ...decodeError(JSON.stringify(st.err)), signature }, rawErr: st.err };
   if (st && st.confirmationStatus !== "processed") return { state: "landed" };
   if (!st && height != null && lastValidBlockHeight != null && height > lastValidBlockHeight) return { state: "expired" };
