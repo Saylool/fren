@@ -4,12 +4,10 @@
 
 Fren is an open-source SOL vault prototype on Solana devnet. Every withdrawal waits out a delay that the owner picks when the vault is created. During that delay, the owner or a guardian can cancel the withdrawal, or the guardian can move all of the vault's SOL to a recovery address that was fixed at creation.
 
-- Demo video: `<DEMO_VIDEO_URL>`
+- Demo video: https://youtu.be/hsuiwxGGvs8
 - Live devnet app: https://fren-eight.vercel.app
 - Deployed on devnet. [Program `BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s`](https://explorer.solana.com/address/BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s?cluster=devnet)
 - Devnet test evidence. [Early execution rejected with NotYetUnlocked](https://explorer.solana.com/tx/3rNU1ZfRbz1sbmoRDDjNUA6KVkp15ZgEXkYmssy9VJTSCvMUpV4FXMStriYcMxL4UCMgEjHKBQzvR7N1dMXpxdpA?cluster=devnet) · [Guardian rescue](https://explorer.solana.com/tx/3k3QjHM3z2rq16HeeBziv4wgfm1NFSFNm1cj6ARYN4XTa6Q52SZgCnzCuuZPCk3FP9hfW7odKJBbE4Fqd1A8JA9z?cluster=devnet)
-
-![Fren demo](<DEMO_GIF_URL>)
 
 ## Problem
 
