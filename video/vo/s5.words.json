@@ -1,0 +1,191 @@
+{
+ "scene": "S5",
+ "text": "Meanwhile, my guardian gets the vault link on their phone. They can cancel the request, or rescue everything to the recovery address I set at the start. The guardian can stop money \u2014 but can never take it.",
+ "words": [
+  {
+   "word": "Meanwhile,",
+   "start": 0.04,
+   "end": 0.75
+  },
+  {
+   "word": "my",
+   "start": 0.75,
+   "end": 0.8
+  },
+  {
+   "word": "guardian",
+   "start": 0.8,
+   "end": 1.22
+  },
+  {
+   "word": "gets",
+   "start": 1.22,
+   "end": 1.45
+  },
+  {
+   "word": "the",
+   "start": 1.45,
+   "end": 1.65
+  },
+  {
+   "word": "vault",
+   "start": 1.65,
+   "end": 1.91
+  },
+  {
+   "word": "link",
+   "start": 1.91,
+   "end": 2.25
+  },
+  {
+   "word": "on",
+   "start": 2.25,
+   "end": 2.28
+  },
+  {
+   "word": "their",
+   "start": 2.28,
+   "end": 2.48
+  },
+  {
+   "word": "phone.",
+   "start": 2.48,
+   "end": 2.84
+  },
+  {
+   "word": "They",
+   "start": 3.28,
+   "end": 3.32
+  },
+  {
+   "word": "can",
+   "start": 3.32,
+   "end": 3.34
+  },
+  {
+   "word": "cancel",
+   "start": 3.34,
+   "end": 3.77
+  },
+  {
+   "word": "the",
+   "start": 3.77,
+   "end": 4.08
+  },
+  {
+   "word": "request,",
+   "start": 4.08,
+   "end": 4.52
+  },
+  {
+   "word": "or",
+   "start": 4.52,
+   "end": 4.66
+  },
+  {
+   "word": "rescue",
+   "start": 4.66,
+   "end": 5.09
+  },
+  {
+   "word": "everything",
+   "start": 5.09,
+   "end": 5.91
+  },
+  {
+   "word": "to",
+   "start": 5.91,
+   "end": 5.93
+  },
+  {
+   "word": "the",
+   "start": 5.93,
+   "end": 6.1
+  },
+  {
+   "word": "recovery",
+   "start": 6.1,
+   "end": 6.59
+  },
+  {
+   "word": "address",
+   "start": 6.59,
+   "end": 7.0
+  },
+  {
+   "word": "I",
+   "start": 7.0,
+   "end": 7.13
+  },
+  {
+   "word": "set",
+   "start": 7.13,
+   "end": 7.2
+  },
+  {
+   "word": "at",
+   "start": 7.2,
+   "end": 7.3
+  },
+  {
+   "word": "the",
+   "start": 7.3,
+   "end": 7.53
+  },
+  {
+   "word": "start.",
+   "start": 7.53,
+   "end": 7.9
+  },
+  {
+   "word": "The",
+   "start": 8.46,
+   "end": 8.5
+  },
+  {
+   "word": "guardian",
+   "start": 8.5,
+   "end": 8.72
+  },
+  {
+   "word": "can",
+   "start": 8.72,
+   "end": 8.94
+  },
+  {
+   "word": "stop",
+   "start": 8.94,
+   "end": 9.26
+  },
+  {
+   "word": "money\u2014",
+   "start": 9.26,
+   "end": 9.76
+  },
+  {
+   "word": "but",
+   "start": 9.76,
+   "end": 9.99
+  },
+  {
+   "word": "can",
+   "start": 9.99,
+   "end": 10.2
+  },
+  {
+   "word": "never",
+   "start": 10.2,
+   "end": 10.57
+  },
+  {
+   "word": "take",
+   "start": 10.57,
+   "end": 10.87
+  },
+  {
+   "word": "it.",
+   "start": 10.87,
+   "end": 11.32
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+1
+00:00:00,090 --> 00:00:02,620
+The attacker tries to execute early.
+
+2
+00:00:02,620 --> 00:00:04,670
+The Solana program rejects it:
+
+3
+00:00:04,670 --> 00:00:06,240
+not yet unlocked.
+
+4
+00:00:06,240 --> 00:00:07,970
+This rule lives on-chain,
+
+5
+00:00:07,970 --> 00:00:09,160
+not in our website,
+
+6
+00:00:09,160 --> 00:00:10,890
+so nobody can skip it—
+
+7
+00:00:10,890 --> 00:00:11,920
+not even us.
+

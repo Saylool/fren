@@ -1,0 +1,12 @@
+1
+00:00:00,050 --> 00:00:02,900
+If someone steals your Solana wallet key,
+
+2
+00:00:02,900 --> 00:00:05,180
+your SOL can be gone in seconds.
+
+3
+00:00:05,780 --> 00:00:07,480
+Fren gives you time to stop it.
+

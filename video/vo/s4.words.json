@@ -1,0 +1,171 @@
+{
+ "scene": "S4",
+ "text": "The attacker tries to execute early. The Solana program rejects it: not yet unlocked. Unless the guardian approves, the program enforces the waiting period — the website can't skip it, and neither can we.",
+ "words": [
+  {
+   "word": "The",
+   "start": 0.06,
+   "end": 0.18
+  },
+  {
+   "word": "attacker",
+   "start": 0.18,
+   "end": 0.7
+  },
+  {
+   "word": "tries",
+   "start": 0.7,
+   "end": 0.99
+  },
+  {
+   "word": "to",
+   "start": 0.99,
+   "end": 1.11
+  },
+  {
+   "word": "execute",
+   "start": 1.11,
+   "end": 1.55
+  },
+  {
+   "word": "early.",
+   "start": 1.55,
+   "end": 2.08
+  },
+  {
+   "word": "The",
+   "start": 2.66,
+   "end": 2.66
+  },
+  {
+   "word": "Solana",
+   "start": 2.66,
+   "end": 2.83
+  },
+  {
+   "word": "program",
+   "start": 2.83,
+   "end": 3.45
+  },
+  {
+   "word": "rejects",
+   "start": 3.45,
+   "end": 3.99
+  },
+  {
+   "word": "it:",
+   "start": 3.99,
+   "end": 4.43
+  },
+  {
+   "word": "not",
+   "start": 4.43,
+   "end": 4.56
+  },
+  {
+   "word": "yet",
+   "start": 4.56,
+   "end": 4.77
+  },
+  {
+   "word": "unlocked.",
+   "start": 4.77,
+   "end": 5.64
+  },
+  {
+   "word": "Unless",
+   "start": 6.26,
+   "end": 6.31
+  },
+  {
+   "word": "the",
+   "start": 6.31,
+   "end": 6.34
+  },
+  {
+   "word": "guardian",
+   "start": 6.34,
+   "end": 6.92
+  },
+  {
+   "word": "approves,",
+   "start": 6.92,
+   "end": 7.68
+  },
+  {
+   "word": "the",
+   "start": 7.68,
+   "end": 7.87
+  },
+  {
+   "word": "program",
+   "start": 7.87,
+   "end": 8.3
+  },
+  {
+   "word": "enforces",
+   "start": 8.3,
+   "end": 8.93
+  },
+  {
+   "word": "the",
+   "start": 8.93,
+   "end": 8.99
+  },
+  {
+   "word": "waiting",
+   "start": 8.99,
+   "end": 9.53
+  },
+  {
+   "word": "period—",
+   "start": 9.53,
+   "end": 10.02
+  },
+  {
+   "word": "the",
+   "start": 10.5,
+   "end": 10.56
+  },
+  {
+   "word": "website",
+   "start": 10.56,
+   "end": 10.77
+  },
+  {
+   "word": "can't",
+   "start": 10.77,
+   "end": 11.09
+  },
+  {
+   "word": "skip",
+   "start": 11.09,
+   "end": 11.38
+  },
+  {
+   "word": "it,",
+   "start": 11.38,
+   "end": 11.68
+  },
+  {
+   "word": "and",
+   "start": 11.68,
+   "end": 11.87
+  },
+  {
+   "word": "neither",
+   "start": 11.87,
+   "end": 12.38
+  },
+  {
+   "word": "can",
+   "start": 12.38,
+   "end": 12.59
+  },
+  {
+   "word": "we.",
+   "start": 12.59,
+   "end": 13.02
+  }
+ ]
+}

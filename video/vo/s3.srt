@@ -1,0 +1,24 @@
+1
+00:00:00,050 --> 00:00:02,600
+Now imagine my key is stolen.
+
+2
+00:00:02,600 --> 00:00:04,630
+The attacker signs a withdrawal to their
+
+3
+00:00:04,630 --> 00:00:05,560
+own address.
+
+4
+00:00:05,560 --> 00:00:07,120
+The request is on-chain—
+
+5
+00:00:07,120 --> 00:00:09,200
+but the SOL hasn't moved.
+
+6
+00:00:09,200 --> 00:00:11,360
+It's locked until the timer runs out.
+

@@ -1,0 +1,36 @@
+1
+00:00:00,030 --> 00:00:02,760
+I put SOL into a Fren vault.
+
+2
+00:00:02,760 --> 00:00:03,990
+I choose a guardian—
+
+3
+00:00:03,990 --> 00:00:05,700
+a second wallet I trust,
+
+4
+00:00:05,700 --> 00:00:06,540
+like my phone—
+
+5
+00:00:06,540 --> 00:00:08,320
+a fixed recovery address,
+
+6
+00:00:08,320 --> 00:00:09,900
+and a withdrawal delay.
+
+7
+00:00:09,900 --> 00:00:11,800
+For this demo, the delay is thirty
+
+8
+00:00:11,800 --> 00:00:12,500
+seconds.
+
+9
+00:00:12,500 --> 00:00:14,400
+In real use, it could be a day.
+

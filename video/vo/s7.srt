@@ -1,0 +1,12 @@
+1
+00:00:00,150 --> 00:00:01,920
+Fren works with the wallet you already
+
+2
+00:00:01,920 --> 00:00:04,560
+use, on desktop and Android.
+
+3
+00:00:04,560 --> 00:00:07,200
+It's open source and live on devnet today.
+

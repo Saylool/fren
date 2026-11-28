@@ -1,0 +1,221 @@
+{
+ "scene": "S2",
+ "text": "I put SOL into a Fren vault. I choose a guardian \u2014 a second wallet I trust, like my phone \u2014 a fixed recovery address, and a withdrawal delay. For this demo, the delay is thirty seconds. In real use, it could be a day.",
+ "words": [
+  {
+   "word": "I",
+   "start": 0.03,
+   "end": 0.1
+  },
+  {
+   "word": "put",
+   "start": 0.1,
+   "end": 0.49
+  },
+  {
+   "word": "SOL",
+   "start": 0.49,
+   "end": 0.73
+  },
+  {
+   "word": "into",
+   "start": 0.73,
+   "end": 1.14
+  },
+  {
+   "word": "a",
+   "start": 1.14,
+   "end": 1.23
+  },
+  {
+   "word": "Fren",
+   "start": 1.23,
+   "end": 1.87
+  },
+  {
+   "word": "vault.",
+   "start": 1.87,
+   "end": 2.76
+  },
+  {
+   "word": "I",
+   "start": 2.76,
+   "end": 2.82
+  },
+  {
+   "word": "choose",
+   "start": 2.82,
+   "end": 3.25
+  },
+  {
+   "word": "a",
+   "start": 3.25,
+   "end": 3.29
+  },
+  {
+   "word": "guardian\u2014",
+   "start": 3.29,
+   "end": 3.99
+  },
+  {
+   "word": "a",
+   "start": 3.99,
+   "end": 4.06
+  },
+  {
+   "word": "second",
+   "start": 4.06,
+   "end": 4.54
+  },
+  {
+   "word": "wallet",
+   "start": 4.54,
+   "end": 4.74
+  },
+  {
+   "word": "I",
+   "start": 4.74,
+   "end": 4.82
+  },
+  {
+   "word": "trust,",
+   "start": 4.82,
+   "end": 5.7
+  },
+  {
+   "word": "like",
+   "start": 5.7,
+   "end": 5.92
+  },
+  {
+   "word": "my",
+   "start": 5.92,
+   "end": 6.05
+  },
+  {
+   "word": "phone\u2014",
+   "start": 6.05,
+   "end": 6.54
+  },
+  {
+   "word": "a",
+   "start": 6.54,
+   "end": 6.61
+  },
+  {
+   "word": "fixed",
+   "start": 6.61,
+   "end": 7.03
+  },
+  {
+   "word": "recovery",
+   "start": 7.03,
+   "end": 7.57
+  },
+  {
+   "word": "address,",
+   "start": 7.57,
+   "end": 8.32
+  },
+  {
+   "word": "and",
+   "start": 8.32,
+   "end": 8.45
+  },
+  {
+   "word": "a",
+   "start": 8.45,
+   "end": 8.52
+  },
+  {
+   "word": "withdrawal",
+   "start": 8.52,
+   "end": 9.32
+  },
+  {
+   "word": "delay.",
+   "start": 9.32,
+   "end": 9.9
+  },
+  {
+   "word": "For",
+   "start": 9.9,
+   "end": 10.15
+  },
+  {
+   "word": "this",
+   "start": 10.15,
+   "end": 10.39
+  },
+  {
+   "word": "demo,",
+   "start": 10.39,
+   "end": 10.75
+  },
+  {
+   "word": "the",
+   "start": 10.75,
+   "end": 10.95
+  },
+  {
+   "word": "delay",
+   "start": 10.95,
+   "end": 11.28
+  },
+  {
+   "word": "is",
+   "start": 11.28,
+   "end": 11.41
+  },
+  {
+   "word": "thirty",
+   "start": 11.41,
+   "end": 11.8
+  },
+  {
+   "word": "seconds.",
+   "start": 11.8,
+   "end": 12.5
+  },
+  {
+   "word": "In",
+   "start": 12.5,
+   "end": 12.75
+  },
+  {
+   "word": "real",
+   "start": 12.75,
+   "end": 12.99
+  },
+  {
+   "word": "use,",
+   "start": 12.99,
+   "end": 13.27
+  },
+  {
+   "word": "it",
+   "start": 13.27,
+   "end": 13.41
+  },
+  {
+   "word": "could",
+   "start": 13.41,
+   "end": 13.8
+  },
+  {
+   "word": "be",
+   "start": 13.8,
+   "end": 13.9
+  },
+  {
+   "word": "a",
+   "start": 13.9,
+   "end": 13.99
+  },
+  {
+   "word": "day.",
+   "start": 13.99,
+   "end": 14.4
+  }
+ ]
+}

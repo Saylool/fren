@@ -1,0 +1,27 @@
+1
+00:00:00,060 --> 00:00:02,080
+The attacker tries to execute early.
+
+2
+00:00:02,660 --> 00:00:04,430
+The Solana program rejects it:
+
+3
+00:00:04,430 --> 00:00:05,640
+not yet unlocked.
+
+4
+00:00:06,260 --> 00:00:07,680
+Unless the guardian approves,
+
+5
+00:00:07,680 --> 00:00:10,020
+the program enforces the waiting period—
+
+6
+00:00:10,500 --> 00:00:11,680
+the website can't skip it,
+
+7
+00:00:11,680 --> 00:00:13,020
+and neither can we.

@@ -1,0 +1,12 @@
+1
+00:00:00,070 --> 00:00:01,760
+The rescue is confirmed.
+
+2
+00:00:01,760 --> 00:00:04,440
+The SOL is safe at the recovery address,
+
+3
+00:00:04,440 --> 00:00:06,240
+and the attacker gets nothing.
+

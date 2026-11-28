@@ -10,6 +10,8 @@ test-ledger/
 **/.env*
 ekip/log-*.txt
 ekip/e2e-keys/
+video/rec/keys/
+video/rec/.work/
 *-keypair.json
 **/*keypair*.json
 id.json
@@ -17,3 +19,10 @@ app/.vercel
 .vercel/
 program/target/
 *.tsbuildinfo
+
+# demo video
+video/rec/node_modules/
+video/rec/keys/
+video/rec/.work/
+video/**/*.webm
+video/build/

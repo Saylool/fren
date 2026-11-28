@@ -1,0 +1,111 @@
+{
+ "scene": "S1",
+ "text": "If someone steals your Solana wallet key, your SOL can be gone in seconds. Fren gives you time to stop it.",
+ "words": [
+  {
+   "word": "If",
+   "start": 0.05,
+   "end": 0.16
+  },
+  {
+   "word": "someone",
+   "start": 0.16,
+   "end": 0.66
+  },
+  {
+   "word": "steals",
+   "start": 0.66,
+   "end": 1.12
+  },
+  {
+   "word": "your",
+   "start": 1.12,
+   "end": 1.42
+  },
+  {
+   "word": "Solana",
+   "start": 1.42,
+   "end": 1.86
+  },
+  {
+   "word": "wallet",
+   "start": 1.86,
+   "end": 2.56
+  },
+  {
+   "word": "key,",
+   "start": 2.56,
+   "end": 2.9
+  },
+  {
+   "word": "your",
+   "start": 2.9,
+   "end": 3.35
+  },
+  {
+   "word": "SOL",
+   "start": 3.35,
+   "end": 3.79
+  },
+  {
+   "word": "can",
+   "start": 3.79,
+   "end": 3.95
+  },
+  {
+   "word": "be",
+   "start": 3.95,
+   "end": 4.18
+  },
+  {
+   "word": "gone",
+   "start": 4.18,
+   "end": 4.44
+  },
+  {
+   "word": "in",
+   "start": 4.44,
+   "end": 4.56
+  },
+  {
+   "word": "seconds.",
+   "start": 4.56,
+   "end": 5.18
+  },
+  {
+   "word": "Fren",
+   "start": 5.78,
+   "end": 5.83
+  },
+  {
+   "word": "gives",
+   "start": 5.83,
+   "end": 6.07
+  },
+  {
+   "word": "you",
+   "start": 6.07,
+   "end": 6.27
+  },
+  {
+   "word": "time",
+   "start": 6.27,
+   "end": 6.58
+  },
+  {
+   "word": "to",
+   "start": 6.58,
+   "end": 6.73
+  },
+  {
+   "word": "stop",
+   "start": 6.73,
+   "end": 7.04
+  },
+  {
+   "word": "it.",
+   "start": 7.04,
+   "end": 7.48
+  }
+ ]
+}

@@ -1,0 +1,106 @@
+{
+ "scene": "S7",
+ "text": "Fren works with the wallet you already use, on desktop and Android. It's open source and live on devnet today.",
+ "words": [
+  {
+   "word": "Fren",
+   "start": 0.15,
+   "end": 0.23
+  },
+  {
+   "word": "works",
+   "start": 0.23,
+   "end": 0.52
+  },
+  {
+   "word": "with",
+   "start": 0.52,
+   "end": 0.75
+  },
+  {
+   "word": "the",
+   "start": 0.75,
+   "end": 0.92
+  },
+  {
+   "word": "wallet",
+   "start": 0.92,
+   "end": 1.3
+  },
+  {
+   "word": "you",
+   "start": 1.3,
+   "end": 1.49
+  },
+  {
+   "word": "already",
+   "start": 1.49,
+   "end": 1.92
+  },
+  {
+   "word": "use,",
+   "start": 1.92,
+   "end": 2.58
+  },
+  {
+   "word": "on",
+   "start": 2.58,
+   "end": 2.78
+  },
+  {
+   "word": "desktop",
+   "start": 2.78,
+   "end": 3.5
+  },
+  {
+   "word": "and",
+   "start": 3.5,
+   "end": 3.86
+  },
+  {
+   "word": "Android.",
+   "start": 3.86,
+   "end": 4.56
+  },
+  {
+   "word": "It's",
+   "start": 4.56,
+   "end": 4.86
+  },
+  {
+   "word": "open",
+   "start": 4.86,
+   "end": 5.17
+  },
+  {
+   "word": "source",
+   "start": 5.17,
+   "end": 5.63
+  },
+  {
+   "word": "and",
+   "start": 5.63,
+   "end": 5.86
+  },
+  {
+   "word": "live",
+   "start": 5.86,
+   "end": 6.17
+  },
+  {
+   "word": "on",
+   "start": 6.17,
+   "end": 6.32
+  },
+  {
+   "word": "devnet",
+   "start": 6.32,
+   "end": 7.16
+  },
+  {
+   "word": "today.",
+   "start": 7.16,
+   "end": 7.2
+  }
+ ]
+}

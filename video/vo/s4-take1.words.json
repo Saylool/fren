@@ -1,0 +1,156 @@
+{
+ "scene": "S4",
+ "text": "The attacker tries to execute early. The Solana program rejects it: not yet unlocked. This rule lives on-chain, not in our website, so nobody can skip it \u2014 not even us.",
+ "words": [
+  {
+   "word": "The",
+   "start": 0.09,
+   "end": 0.27
+  },
+  {
+   "word": "attacker",
+   "start": 0.27,
+   "end": 0.99
+  },
+  {
+   "word": "tries",
+   "start": 0.99,
+   "end": 1.38
+  },
+  {
+   "word": "to",
+   "start": 1.38,
+   "end": 1.55
+  },
+  {
+   "word": "execute",
+   "start": 1.55,
+   "end": 2.6
+  },
+  {
+   "word": "early.",
+   "start": 2.6,
+   "end": 2.62
+  },
+  {
+   "word": "The",
+   "start": 2.62,
+   "end": 2.91
+  },
+  {
+   "word": "Solana",
+   "start": 2.91,
+   "end": 3.28
+  },
+  {
+   "word": "program",
+   "start": 3.28,
+   "end": 3.81
+  },
+  {
+   "word": "rejects",
+   "start": 3.81,
+   "end": 4.35
+  },
+  {
+   "word": "it:",
+   "start": 4.35,
+   "end": 4.67
+  },
+  {
+   "word": "not",
+   "start": 4.67,
+   "end": 5.22
+  },
+  {
+   "word": "yet",
+   "start": 5.22,
+   "end": 5.29
+  },
+  {
+   "word": "unlocked.",
+   "start": 5.29,
+   "end": 6.24
+  },
+  {
+   "word": "This",
+   "start": 6.24,
+   "end": 6.54
+  },
+  {
+   "word": "rule",
+   "start": 6.54,
+   "end": 6.88
+  },
+  {
+   "word": "lives",
+   "start": 6.88,
+   "end": 7.23
+  },
+  {
+   "word": "on-chain,",
+   "start": 7.23,
+   "end": 7.97
+  },
+  {
+   "word": "not",
+   "start": 7.97,
+   "end": 8.18
+  },
+  {
+   "word": "in",
+   "start": 8.18,
+   "end": 8.34
+  },
+  {
+   "word": "our",
+   "start": 8.34,
+   "end": 8.91
+  },
+  {
+   "word": "website,",
+   "start": 8.91,
+   "end": 9.16
+  },
+  {
+   "word": "so",
+   "start": 9.16,
+   "end": 9.33
+  },
+  {
+   "word": "nobody",
+   "start": 9.33,
+   "end": 9.89
+  },
+  {
+   "word": "can",
+   "start": 9.89,
+   "end": 10.15
+  },
+  {
+   "word": "skip",
+   "start": 10.15,
+   "end": 10.47
+  },
+  {
+   "word": "it\u2014",
+   "start": 10.47,
+   "end": 10.89
+  },
+  {
+   "word": "not",
+   "start": 10.89,
+   "end": 11.07
+  },
+  {
+   "word": "even",
+   "start": 11.07,
+   "end": 11.4
+  },
+  {
+   "word": "us.",
+   "start": 11.4,
+   "end": 11.92
+  }
+ ]
+}

@@ -1,0 +1,161 @@
+{
+ "scene": "S3",
+ "text": "Now imagine my key is stolen. The attacker signs a withdrawal to their own address. The request is on-chain \u2014 but the SOL hasn't moved. It's locked until the timer runs out.",
+ "words": [
+  {
+   "word": "Now",
+   "start": 0.05,
+   "end": 0.3
+  },
+  {
+   "word": "imagine",
+   "start": 0.3,
+   "end": 1.13
+  },
+  {
+   "word": "my",
+   "start": 1.13,
+   "end": 1.19
+  },
+  {
+   "word": "key",
+   "start": 1.19,
+   "end": 1.49
+  },
+  {
+   "word": "is",
+   "start": 1.49,
+   "end": 1.69
+  },
+  {
+   "word": "stolen.",
+   "start": 1.69,
+   "end": 2.6
+  },
+  {
+   "word": "The",
+   "start": 2.6,
+   "end": 2.77
+  },
+  {
+   "word": "attacker",
+   "start": 2.77,
+   "end": 3.22
+  },
+  {
+   "word": "signs",
+   "start": 3.22,
+   "end": 3.49
+  },
+  {
+   "word": "a",
+   "start": 3.49,
+   "end": 3.73
+  },
+  {
+   "word": "withdrawal",
+   "start": 3.73,
+   "end": 4.14
+  },
+  {
+   "word": "to",
+   "start": 4.14,
+   "end": 4.28
+  },
+  {
+   "word": "their",
+   "start": 4.28,
+   "end": 4.63
+  },
+  {
+   "word": "own",
+   "start": 4.63,
+   "end": 4.85
+  },
+  {
+   "word": "address.",
+   "start": 4.85,
+   "end": 5.56
+  },
+  {
+   "word": "The",
+   "start": 5.56,
+   "end": 5.78
+  },
+  {
+   "word": "request",
+   "start": 5.78,
+   "end": 6.29
+  },
+  {
+   "word": "is",
+   "start": 6.29,
+   "end": 6.43
+  },
+  {
+   "word": "on-chain\u2014",
+   "start": 6.43,
+   "end": 7.12
+  },
+  {
+   "word": "but",
+   "start": 7.12,
+   "end": 7.4
+  },
+  {
+   "word": "the",
+   "start": 7.4,
+   "end": 7.66
+  },
+  {
+   "word": "SOL",
+   "start": 7.66,
+   "end": 8.21
+  },
+  {
+   "word": "hasn't",
+   "start": 8.21,
+   "end": 8.47
+  },
+  {
+   "word": "moved.",
+   "start": 8.47,
+   "end": 9.2
+  },
+  {
+   "word": "It's",
+   "start": 9.2,
+   "end": 9.46
+  },
+  {
+   "word": "locked",
+   "start": 9.46,
+   "end": 9.85
+  },
+  {
+   "word": "until",
+   "start": 9.85,
+   "end": 10.33
+  },
+  {
+   "word": "the",
+   "start": 10.33,
+   "end": 10.36
+  },
+  {
+   "word": "timer",
+   "start": 10.36,
+   "end": 10.68
+  },
+  {
+   "word": "runs",
+   "start": 10.68,
+   "end": 10.94
+  },
+  {
+   "word": "out.",
+   "start": 10.94,
+   "end": 11.36
+  }
+ ]
+}
