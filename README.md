@@ -6,8 +6,8 @@ Fren is an open-source SOL vault prototype on Solana devnet. Every withdrawal wa
 
 - Demo video: `<DEMO_VIDEO_URL>`
 - Live devnet app: https://fren-eight.vercel.app
-- Program ID (devnet): [`BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s`](https://explorer.solana.com/address/BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s?cluster=devnet)
-  <!-- DEPLOY_STATUS -->Status: devnet deployment pending. The program is built and tested locally; the address above matches `declare_id!`, `Anchor.toml` and the IDL.
+- Deployed on devnet. [Program `BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s`](https://explorer.solana.com/address/BjWnCnvk9Kr5fk7KRC58hCu34cEMqmHFPGHx7jxGPa9s?cluster=devnet)
+- Devnet test evidence. [Early execution rejected with NotYetUnlocked](https://explorer.solana.com/tx/3rNU1ZfRbz1sbmoRDDjNUA6KVkp15ZgEXkYmssy9VJTSCvMUpV4FXMStriYcMxL4UCMgEjHKBQzvR7N1dMXpxdpA?cluster=devnet) · [Guardian rescue](https://explorer.solana.com/tx/3k3QjHM3z2rq16HeeBziv4wgfm1NFSFNm1cj6ARYN4XTa6Q52SZgCnzCuuZPCk3FP9hfW7odKJBbE4Fqd1A8JA9z?cluster=devnet)
 
 ![Fren demo](<DEMO_GIF_URL>)
 
@@ -91,8 +91,7 @@ What the program enforces, independent of the web app:
 - **Upgradeable program on devnet.** Whoever holds the upgrade authority could change the program's rules. Before any mainnet use, that authority would need to move to a multisig or be removed.
 - **Account layout changed during the hackathon** (the nonce fields were added). Vaults created with an earlier build would need a migration.
 - **Not audited.** This is a hackathon prototype for devnet. Do not use real funds.
-- <!-- APP_APPROVE_NONCE -->**Web app gap:** the program's `approve` now takes `expected_nonce`, but the app's "Approve early" button does not pass it yet, so early approval from the UI fails until the app is updated. Cancel and rescue are unaffected.
-- The web app has not yet been exercised end to end against a deployed program (deployment pending), including the Mobile Wallet Adapter flow on Android.
+- Browser wallet integration, including Mobile Wallet Adapter on Android, still needs device testing.
 
 ## Architecture
 
@@ -113,7 +112,7 @@ fren/
 │   ├── src/app/                  pages: / , /create , /vault/[address] , /vaults
 │   ├── src/components/           wallet providers (Wallet Standard, Solflare, Mobile Wallet Adapter), toasts, UI
 │   ├── src/idl/                  fren.json + fren-types.ts copied from program/target
-│   └── scripts/                  sync-idl.mjs, smoke-ixs.ts (offline instruction check)
+│   └── scripts/                  sync-idl.mjs, smoke-ixs.ts, e2e-devnet.ts
 ├── ekip/, juri/                  AI team briefs, reports and review rounds (see below)
 └── LICENSE                       MIT
 ```
@@ -183,6 +182,8 @@ Use devnet SOL from a faucet and test wallets only.
 22. Withdrawal to an unfunded destination at exactly the recipient rent minimum
 23. A rescue below the recipient rent minimum fails safely and succeeds after funding the recovery address
 24. Every instruction emits its event with the expected fields
+
+Run the live devnet test with `cd app && npx tsx scripts/e2e-devnet.ts`. It uses the web app's instruction builders, funds test wallets with 0.214 devnet SOL plus a transaction fee from `~/.config/solana/fren-devnet.json`, and prints Explorer links.
 
 ## Built during the hackathon
 

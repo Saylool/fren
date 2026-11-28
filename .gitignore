@@ -9,6 +9,7 @@ target/
 test-ledger/
 **/.env*
 ekip/log-*.txt
+ekip/e2e-keys/
 *-keypair.json
 **/*keypair*.json
 id.json
